@@ -95,7 +95,8 @@ node tools/check-leaks.mjs
   the result as JSON.
 - In a git hook (a script that git starts, for example before each commit), start the tool in
   the top folder of the repository and without `--root`: then git gives it the index of the
-  commit. `--staged` together with `--root` in a hook is a usage error.
+  commit. The variable `GIT_INDEX_FILE` (git sets it for a hook) must name an index file in
+  the git folder of the checked repository. Else the tool stops with a usage error.
 - In the author and committer email fields of `--history`, a GitHub no-reply address (an
   address at `users.noreply.github.com`) is allowed. In the committer email field, the
   address that GitHub writes for a commit made on its web site is allowed too. Anywhere else,

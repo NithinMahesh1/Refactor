@@ -176,12 +176,18 @@ function decodeUtf8Strict(bytes) {
  * The tool checks one repository from its top folder (git rev-parse --show-toplevel): the
  * repository of the folder of --root or, with no --root, of the current folder of this process.
  * The output names it by the name of its top folder, never by its full path.
- * `env` gives LEAK_CHECK_PRIVATE_TERMS, and GIT_INDEX_FILE: git sets that variable for a hook,
- * and --staged with --root is then refused. git gets the environment of this process, so that
- * in a hook it uses the index of the commit; with --root, without GIT_LOCATION_VARIABLES, so
- * that git uses the repository of --root. With no --root, the tool refuses to check when the
- * git variables of this process make git see another top folder, git folder or common git
- * folder than the current folder alone gives.
+ * `env` gives LEAK_CHECK_PRIVATE_TERMS, and GIT_INDEX_FILE: git sets that variable for a hook.
+ * git gets the environment of this process without GIT_INDEX_FILE; with --root, also without
+ * the other GIT_LOCATION_VARIABLES, so that git uses the repository of --root. With no --root,
+ * the tool refuses to check when the git variables of this process make git see another top
+ * folder, git folder or common git folder than the current folder alone gives.
+ * When `env` holds GIT_INDEX_FILE (in every mode; the name is compared without letter case only
+ * on Windows), the real path of that file must be a file directly in the git folder of the
+ * checked repository (git rev-parse --absolute-git-dir, also as a real path), else the tool
+ * gives usage INDEX_NOT_IN_GIT_FOLDER. A relative path is taken from the top folder, as git
+ * takes it after -C, and the tool follows links and `..` as the system does. git then gets the
+ * real path as GIT_INDEX_FILE: it reads the file that was checked, and --staged with --root
+ * also works in a hook.
  * @param {string[]} argv  arguments after the script name
  * @param {NodeJS.ProcessEnv} env
  * @param {{readFile?: (file: string) => Buffer}} [io]  for tests: the function that reads a
@@ -264,14 +270,14 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
     throw err;
   }
 
-  const gitEnv = rootSet ? withoutGitLocation(process.env) : undefined;
+  // git never gets the GIT_INDEX_FILE of the caller, only the checked file (below).
+  let gitEnv = rootSet ? withoutGitLocation(process.env) : withoutIndexFile(process.env);
 
-  // git gives a hook the index of the running commit in GIT_INDEX_FILE, and --root removes
-  // that variable: the tool would read an older index and report nothing.
-  if (staged && rootSet
-    && Object.keys(env).some((key) => key.toUpperCase() === 'GIT_INDEX_FILE')) {
-    return usageError('--staged with --root cannot be used in a git hook: leave out --root');
-  }
+  // git gives a hook the index of the running commit in GIT_INDEX_FILE. The name is compared
+  // without letter case only on Windows: the other systems keep git_index_file apart, and git
+  // reads only GIT_INDEX_FILE there. It is checked when the top folder is known.
+  const nameOf = (key) => (process.platform === 'win32' ? key.toUpperCase() : key);
+  const indexKey = Object.keys(env).find((key) => nameOf(key) === 'GIT_INDEX_FILE');
 
   async function git(root, args, maxOutputBytes, runEnv = gitEnv) {
     try {
@@ -309,6 +315,24 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
     }
   }
   const root = top.stdout.replace(/\r?\n$/, '');
+  if (indexKey !== undefined) {
+    // An index of another repository, a copy of the index in another folder or a missing file
+    // would give a clean result for content that the commit holds. (--absolute-git-dir always
+    // prints an absolute path; git before 2.31 has no --path-format.)
+    const gitDir = await git(root, ['rev-parse', '--absolute-git-dir'], 1024 * 1024);
+    if (gitDir.exitCode !== 0 || gitDir.stdoutTruncated || gitDir.stdout.trim() === '') {
+      return usageError(NOT_A_REPOSITORY);
+    }
+    // Not path.resolve: it removes `..` by text, but the system follows a link before a `..`.
+    const named = String(env[indexKey]);
+    const given = path.isAbsolute(named) ? named : root + path.sep + named;
+    const indexFile = realIndexInGitFolder(given, gitDir.stdout.replace(/\r?\n$/, ''));
+    if (indexFile === null) {
+      return usageError(INDEX_NOT_IN_GIT_FOLDER);
+    }
+    // In every mode, git reads the file that was checked.
+    gitEnv = { ...gitEnv, GIT_INDEX_FILE: indexFile };
+  }
   const repository = repositoryName(root, privateTerms);
 
   const findings = [];
@@ -467,7 +491,7 @@ const HELP = [
   '  --json                print the result as JSON',
   '  --help                print this text',
   'In a git hook, start the tool in the top folder of the repository and without --root',
-  '  (--staged with --root is refused in a hook).',
+  '  (GIT_INDEX_FILE must name an index file in the git folder of the checked repository).',
   'Exit codes: 0 no finding, 1 findings or content that could not be checked, 2 usage error.',
 ].join('\n');
 // The usage text when git finds no repository for the start folder, or refuses to use it.
@@ -476,6 +500,11 @@ const NOT_A_REPOSITORY = 'not a git repository, or git refused it: start the too
 // The usage text when the git variables of the caller name another work tree or repository.
 const OTHER_WORK_TREE = 'the git variables of the environment do not name the repository of the '
   + 'current folder: start the tool in its top folder, or name it with --root';
+// The usage text when GIT_INDEX_FILE names an index file outside the git folder of the checked
+// repository (for example the index of another repository).
+const INDEX_NOT_IN_GIT_FOLDER = 'GIT_INDEX_FILE names an index file that is not in the git '
+  + 'folder of the checked repository: in a git hook, start the tool in the top folder of the '
+  + 'repository';
 // Characters of a folder name that must not reach the terminal as they are: control characters
 // (they can end a line or move the cursor) and the line and paragraph separators.
 const UNSAFE_NAME_CHARACTERS = new RegExp('[\\x00-\\x1f\\x7f-\\x9f'
@@ -543,6 +572,26 @@ const UTF16_TEXT_START = new RegExp('^' + String.fromCharCode(0xfffd, 0xfffd)
   + '(?:[\\t\\n\\r\\x20-\\x7e]\\x00|\\x00[\\t\\n\\r\\x20-\\x7e])');
 
 /**
+ * The real path of `file` when that is a file directly in the folder `gitDir` (git writes each
+ * index of a hook there), else null. Both sides are real paths (fs.realpathSync.native, which
+ * follows links and `..` as the system does), so that a link to the same folder (for example
+ * the temporary folder of macOS) gives the same text, and a link to a file in another folder,
+ * a missing file or a folder gives null. Also null when `gitDir` cannot be resolved.
+ * @param {string} file  an absolute path that is not normalized (no path.resolve)
+ * @param {string} gitDir  an absolute path
+ * @returns {string | null}
+ */
+function realIndexInGitFolder(file, gitDir) {
+  try {
+    const real = fs.realpathSync.native(file);
+    return fs.statSync(real).isFile() && path.dirname(real) === fs.realpathSync.native(gitDir)
+      ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A copy of `env` without GIT_LOCATION_VARIABLES (names compared without letter case, as
  * Windows does).
  * @param {NodeJS.ProcessEnv} env
@@ -551,6 +600,17 @@ const UTF16_TEXT_START = new RegExp('^' + String.fromCharCode(0xfffd, 0xfffd)
 function withoutGitLocation(env) {
   return Object.fromEntries(Object.entries(env)
     .filter(([key]) => !GIT_LOCATION_VARIABLES.includes(key.toUpperCase())));
+}
+
+/**
+ * A copy of `env` without GIT_INDEX_FILE (names compared without letter case, so that on
+ * Windows no second spelling of the name stays).
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {NodeJS.ProcessEnv}
+ */
+function withoutIndexFile(env) {
+  return Object.fromEntries(Object.entries(env)
+    .filter(([key]) => key.toUpperCase() !== 'GIT_INDEX_FILE'));
 }
 
 /**

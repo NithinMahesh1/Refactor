@@ -216,9 +216,16 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
   - Cause: variables such as `GIT_DIR` (git sets them for a hook) name another repository or
     work tree than the current folder.
   - Fix: start the tool in the top folder of the repository, or give `--root`.
-- `usage: --staged with --root cannot be used in a git hook: leave out --root`
-  - Cause: in a git hook, `--root` would make the tool read another index than the commit.
-  - Fix: start the tool without `--root` in the hook.
+- `usage: GIT_INDEX_FILE names an index file that is not in the git folder of the checked
+  repository: in a git hook, start the tool in the top folder of the repository`
+  - Cause: the variable `GIT_INDEX_FILE` (git sets it for a hook) names the index of another
+    repository, a copy of the index in another folder, or a file that does not exist. The tool
+    would then check content that is not the content of the commit, and could give a clean
+    result for it. A relative value is taken from the top folder of the repository. The tool
+    follows links and `..` in the value as the system does: a link to a file in another folder
+    also gives this error.
+  - Fix: in a git hook, start the tool in the top folder of the repository, without `--root`.
+    Outside a hook, remove `GIT_INDEX_FILE` from the environment.
 - `usage: cannot read the private-terms file`, `usage: the private-terms file must be UTF-8
   text`, `usage: the private-terms file holds no term`
   - Cause: the file of `--private-terms` or `LEAK_CHECK_PRIVATE_TERMS` cannot be used.
