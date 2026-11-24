@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Scans the repository for private data before it is made public.
+// Scans a git repository for private data before it is made public: by default the repository
+// of the current folder, from its top folder.
 // Use: node tools/check-leaks.mjs [--root DIR] [--staged] [--history] [--private-terms FILE]
 //   [--json]
 // Exit codes: 0 no finding, 1 findings or content that could not be checked, 2 usage error.
@@ -17,9 +18,14 @@ import { runProcess } from '../skills/rea/scripts/lib/run.mjs';
  * @param {string} line
  * @param {string[]} privateTerms  terms in lower case; finding message 'private term #<n>'
  *   where n is the 1-based position of the term in this array
+ * @param {{noReplyEmail?: boolean, webCommitterEmail?: boolean}} [options]  for the email
+ *   fields of a commit only, and only when the whole line is that one address: noReplyEmail
+ *   also allows an address in the GitHub no-reply domain; webCommitterEmail also allows the
+ *   address that GitHub writes as the committer of a commit made on its web site
  * @returns {{rule: string, message: string}[]}
  */
-export function checkLine(line, privateTerms) {
+export function checkLine(line, privateTerms,
+  { noReplyEmail = false, webCommitterEmail = false } = {}) {
   if (line.includes(ALLOW_MARKER)) {
     return [];
   }
@@ -30,7 +36,15 @@ export function checkLine(line, privateTerms) {
   const emailMatches = line.matchAll(EMAIL_PATTERN);
   for (const match of emailMatches) {
     const domain = match[1].toLowerCase();
-    if (!ALLOWED_EMAIL_DOMAINS.includes(domain)) {
+    // The address with its domain in lower case; the part before the @ keeps its letter case.
+    const address = match[0].slice(0, match[0].length - match[1].length) + domain;
+    // The two commit-field rules need the whole field to be that one address: an address that
+    // is joined to it (by _, +, % or -) never starts a match of its own.
+    const whole = match[0] === line;
+    const allowed = ALLOWED_EMAIL_DOMAINS.includes(domain)
+      || (noReplyEmail && whole && domain === NO_REPLY_EMAIL_DOMAIN)
+      || (webCommitterEmail && whole && address === WEB_COMMITTER_EMAIL);
+    if (!allowed) {
       findings.push({ rule: 'email', message: 'email address' });
       break;
     }
@@ -159,8 +173,15 @@ function decodeUtf8Strict(bytes) {
 /**
  * Runs the command line and returns { exitCode, output } where output is the text to print.
  * Never calls process.exit and never writes to stdout itself.
- * `env` gives LEAK_CHECK_PRIVATE_TERMS. git gets the environment of this process; with --root,
- * without GIT_LOCATION_VARIABLES, so that git uses the folder of --root.
+ * The tool checks one repository from its top folder (git rev-parse --show-toplevel): the
+ * repository of the folder of --root or, with no --root, of the current folder of this process.
+ * The output names it by the name of its top folder, never by its full path.
+ * `env` gives LEAK_CHECK_PRIVATE_TERMS, and GIT_INDEX_FILE: git sets that variable for a hook,
+ * and --staged with --root is then refused. git gets the environment of this process, so that
+ * in a hook it uses the index of the commit; with --root, without GIT_LOCATION_VARIABLES, so
+ * that git uses the repository of --root. With no --root, the tool refuses to check when the
+ * git variables of this process make git see another top folder, git folder or common git
+ * folder than the current folder alone gives.
  * @param {string[]} argv  arguments after the script name
  * @param {NodeJS.ProcessEnv} env
  * @param {{readFile?: (file: string) => Buffer}} [io]  for tests: the function that reads a
@@ -170,7 +191,8 @@ function decodeUtf8Strict(bytes) {
 export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
   const usageError = (msg) => ({ exitCode: 2, output: 'usage: ' + msg });
 
-  let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  // The folder where the search for the repository starts: --root, else the current folder.
+  let start = null;
   let staged = false;
   let history = false;
   let json = false;
@@ -212,7 +234,7 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
       if (!val || val.startsWith('--')) {
         return usageError('--root needs a value');
       }
-      root = path.resolve(val);
+      start = path.resolve(val);
     } else if (arg === '--private-terms') {
       if (privateTermsPathSet) {
         return usageError('--private-terms given twice');
@@ -251,10 +273,10 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
     return usageError('--staged with --root cannot be used in a git hook: leave out --root');
   }
 
-  async function git(root, args, maxOutputBytes) {
+  async function git(root, args, maxOutputBytes, runEnv = gitEnv) {
     try {
       return await runProcess('git', ['-C', root, ...args],
-        { timeoutMs: 120_000, maxOutputBytes, env: gitEnv });
+        { timeoutMs: 120_000, maxOutputBytes, env: runEnv });
     } catch (err) {
       if (err.code === 'spawn_failed') {
         return { exitCode: 2, output: 'usage: git was not found' };
@@ -262,6 +284,32 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
       throw err;
     }
   }
+
+  // The top folder of the repository that holds the start folder: a start folder below the
+  // top folder must not limit the check to that folder.
+  const top = await git(start ?? process.cwd(), ['rev-parse', '--show-toplevel'], 1024 * 1024);
+  if (top.output && top.output.startsWith('usage: git was not found')) {
+    return top;
+  }
+  if (top.exitCode !== 0 || top.stdoutTruncated || top.stdout.trim() === '') {
+    return usageError(NOT_A_REPOSITORY);
+  }
+  if (!rootSet) {
+    // GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR of the caller can make git use another work tree
+    // or repository than the one that holds the current folder: then the file list, the files
+    // and the history do not agree.
+    // --path-format=absolute: the same folder gives the same text with and without the
+    // variables (without them, --git-common-dir is a relative path).
+    const both = ['rev-parse', '--path-format=absolute', '--show-toplevel',
+      '--absolute-git-dir', '--git-common-dir'];
+    const here = await git(process.cwd(), both, 1024 * 1024);
+    const plain = await git(process.cwd(), both, 1024 * 1024, withoutGitLocation(process.env));
+    if (here.exitCode !== 0 || plain.exitCode !== 0 || plain.stdout !== here.stdout) {
+      return usageError(OTHER_WORK_TREE);
+    }
+  }
+  const root = top.stdout.replace(/\r?\n$/, '');
+  const repository = repositoryName(root, privateTerms);
 
   const findings = [];
   const skipped = [];
@@ -287,15 +335,18 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
         values.slice(r, r + 6);
       const label = `commit-${hash.substring(0, 12)}`;
 
+      // The GitHub no-reply address of a commit is allowed only in its two email fields, and the
+      // web committer address only in its committer email field.
       const fields = [
-        { name: 'author-name', value: authorName },
-        { name: 'author-email', value: authorEmail },
-        { name: 'committer-name', value: committerName },
-        { name: 'committer-email', value: committerEmail },
+        { name: 'author-name', value: authorName, allow: {} },
+        { name: 'author-email', value: authorEmail, allow: { noReplyEmail: true } },
+        { name: 'committer-name', value: committerName, allow: {} },
+        { name: 'committer-email', value: committerEmail,
+          allow: { noReplyEmail: true, webCommitterEmail: true } },
       ];
 
       for (const field of fields) {
-        const resLine = checkLine(field.value, privateTerms);
+        const resLine = checkLine(field.value, privateTerms, field.allow);
         for (const f of resLine) {
           findings.push({ ...f, file: label, line: field.name });
         }
@@ -321,7 +372,7 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
       if (res.output && res.output.startsWith('usage: git was not found')) {
         return res;
       }
-      return usageError('not a git repository: pass --root with the top folder of the repository');
+      return usageError('could not list the files of the repository');
     }
 
     // Each path with its mode in the index (staged mode), or with null (default mode).
@@ -384,10 +435,10 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
   if (json) {
     return {
       exitCode,
-      output: JSON.stringify({ findings, skipped, unchecked, files_checked }),
+      output: JSON.stringify({ repository, findings, skipped, unchecked, files_checked }),
     };
   } else {
-    const lines = [];
+    const lines = [`repository: ${repository}`];
     for (const f of findings) {
       lines.push(`${f.rule} ${f.file}:${f.line}: ${f.message}`);
     }
@@ -397,7 +448,9 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
     for (const u of unchecked) {
       lines.push(`unchecked ${u.file}: ${u.reason}`);
     }
-    lines.push(`checked ${files_checked} files, ${findings.length} findings`);
+    // With content that could not be checked, the last line must not read like a clean result.
+    const notChecked = unchecked.length > 0 ? `, ${unchecked.length} unchecked` : '';
+    lines.push(`checked ${files_checked} files, ${findings.length} findings${notChecked}`);
     return { exitCode, output: lines.join('\n') };
   }
 }
@@ -405,19 +458,38 @@ export async function main(argv, env, { readFile = fs.readFileSync } = {}) {
 const HELP = [
   'Use: node tools/check-leaks.mjs [--root DIR] [--staged] [--history] [--private-terms FILE]',
   '  [--json] [--help]',
-  '  --root DIR            the repository folder (default: the folder above tools)',
+  'Checks the whole git repository that holds the current folder, and prints the name of its',
+  'top folder, never the full path.',
+  '  --root DIR            check the repository that holds DIR in place of the current folder',
   '  --staged              check the staged content of the staged files',
   '  --history             also check the names, email addresses and messages of all commits',
   '  --private-terms FILE  one term for each line (default: LEAK_CHECK_PRIVATE_TERMS)',
   '  --json                print the result as JSON',
   '  --help                print this text',
+  'In a git hook, start the tool in the top folder of the repository and without --root',
+  '  (--staged with --root is refused in a hook).',
   'Exit codes: 0 no finding, 1 findings or content that could not be checked, 2 usage error.',
 ].join('\n');
+// The usage text when git finds no repository for the start folder, or refuses to use it.
+const NOT_A_REPOSITORY = 'not a git repository, or git refused it: start the tool in a folder '
+  + 'of a repository, or name one with --root';
+// The usage text when the git variables of the caller name another work tree or repository.
+const OTHER_WORK_TREE = 'the git variables of the environment do not name the repository of the '
+  + 'current folder: start the tool in its top folder, or name it with --root';
+// Characters of a folder name that must not reach the terminal as they are: control characters
+// (they can end a line or move the cursor) and the line and paragraph separators.
+const UNSAFE_NAME_CHARACTERS = new RegExp('[\\x00-\\x1f\\x7f-\\x9f'
+  + String.fromCharCode(0x2028, 0x2029) + ']', 'g');
 const ALLOW_MARKER = 'leak-check: allow'; // leak-check: allow
 // The email and host patterns start only at the first character of a run (the look-behind),
 // so the time for a line grows only with its length, not with its square.
 const EMAIL_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g;
 const ALLOWED_EMAIL_DOMAINS = ['example.com', 'example.org', 'example.net'];
+// The GitHub no-reply domain: allowed only in the author and committer email of a commit.
+const NO_REPLY_EMAIL_DOMAIN = 'users.noreply.github.com';
+// The committer that GitHub writes for a commit made on its web site: allowed only as the
+// committer email of a commit. Written in parts, so that this line is no finding itself.
+const WEB_COMMITTER_EMAIL = 'noreply' + '@' + 'github.com';
 const USER_PATH_PATTERNS = [
   /[A-Za-z]:[\\/]+Users[\\/]+([^\\/\s"'`<>|*?]+)/gi,
   /\/home\/([^/\\\s"'`:;,()[\]{}]+)/g,
@@ -479,6 +551,26 @@ const UTF16_TEXT_START = new RegExp('^' + String.fromCharCode(0xfffd, 0xfffd)
 function withoutGitLocation(env) {
   return Object.fromEntries(Object.entries(env)
     .filter(([key]) => !GIT_LOCATION_VARIABLES.includes(key.toUpperCase())));
+}
+
+/**
+ * The name of the repository for the output: the name of its top folder, never the full path.
+ * When that name holds a private term (case ignored), the text
+ * 'name hidden (private term #<n>)' takes its place. Each UNSAFE_NAME_CHARACTERS character of
+ * the name is shown as '?', so that the name stays on its own line.
+ * @param {string} top  the top folder of the repository
+ * @param {string[]} privateTerms  terms in lower case
+ * @returns {string}
+ */
+function repositoryName(top, privateTerms) {
+  const name = path.basename(path.resolve(top));
+  const lowerName = name.toLowerCase();
+  for (let i = 0; i < privateTerms.length; i++) {
+    if (lowerName.includes(privateTerms[i])) {
+      return `name hidden (private term #${i + 1})`;
+    }
+  }
+  return name.replace(UNSAFE_NAME_CHARACTERS, '?');
 }
 
 /**
@@ -573,25 +665,34 @@ function decodeFileBytes(bytes) {
  * Reads the staged content of one path. `mode` is its mode in the index; `gitRun(args)` runs
  * git in the repository, with an output limit of MAX_FILE_BYTES.
  * Returns { text } to check; { skipped: reason } for a submodule, a binary file or a file over
- * 2 MB; { unchecked: reason } when the content could not be read or is UTF-16 text (git output
- * comes here as UTF-8 text, so UTF-16 cannot be decoded).
+ * 2 MB; { unchecked: reason } when the content could not be read, was cut before its end, or is
+ * UTF-16 text (git output comes here as UTF-8 text, so UTF-16 cannot be decoded).
+ * A cut output counts as "over 2 MB" only when `git cat-file -s` gives a size over
+ * MAX_FILE_BYTES: any other cut (for example at the end of the wait for a child that keeps a
+ * pipe open) leaves the content unchecked.
  * @param {(args: string[]) => Promise<{exitCode: number | null, stdout?: string,
  *   stdoutTruncated?: boolean}>} gitRun
  * @param {string} filePath
  * @param {string | null | undefined} mode
  * @returns {Promise<{text?: string, skipped?: string, unchecked?: string}>}
  */
-async function readStagedContent(gitRun, filePath, mode) {
+export async function readStagedContent(gitRun, filePath, mode) {
   if (mode === '160000') {
     return { skipped: 'submodule' };
   }
   // ':0:' names stage 0, so that a path such as '1:x' is not read as a stage number.
-  const res = await gitRun(['cat-file', 'blob', ':0:' + filePath]);
+  const spec = ':0:' + filePath;
+  const res = await gitRun(['cat-file', 'blob', spec]);
   if (res.exitCode !== 0) {
     return { unchecked: 'staged content could not be read' };
   }
   if (res.stdoutTruncated) {
-    return { skipped: 'larger than 2 MB' };
+    const size = await gitRun(['cat-file', '-s', spec]);
+    const bytes = size.exitCode === 0 ? Number((size.stdout ?? '').trim()) : NaN;
+    if (Number.isInteger(bytes) && bytes > MAX_FILE_BYTES) {
+      return { skipped: 'larger than 2 MB' };
+    }
+    return { unchecked: 'staged content could not be read to its end' };
   }
   if (UTF16_TEXT_START.test(res.stdout)) {
     return { unchecked: 'UTF-16 text' };

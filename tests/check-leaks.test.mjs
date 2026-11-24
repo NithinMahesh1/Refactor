@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkLine, readPrivateTerms, main } from '../tools/check-leaks.mjs';
+import { main, readStagedContent } from '../tools/check-leaks.mjs';
 import { runProcess } from '../skills/rea/scripts/lib/run.mjs';
 
+// The tests of checkLine, readPrivateTerms and of the email addresses that the commit check
+// allows are in check-leaks-rules.test.mjs.
 // Every sample below is built from parts, so that no line of this file is a finding itself.
 const AT = '@';
 const BS = '\\';
@@ -71,15 +73,6 @@ async function makeRepo(files) {
 }
 
 /**
- * The rule ids of the findings for one line with no private terms.
- * @param {string} line
- * @returns {string[]}
- */
-function rules(line) {
-  return checkLine(line, []).map((f) => f.rule);
-}
-
-/**
  * Writes a private-terms file that holds TERM and returns its path.
  * @returns {string}
  */
@@ -101,205 +94,6 @@ function commit(dir, message, name = 'Test', address = email('test', 'example.co
   return git(dir, '-c', 'user.name=' + name, '-c', 'user.email=' + address,
     'commit', '-q', '-m', message);
 }
-
-test('email: an address is found; the example domains are allowed', () => {
-  assert.deepEqual(checkLine('mail ' + email('someone', 'corp.test') + ' now', []),
-    [{ rule: 'email', message: 'email address' }]);
-  for (const domain of ['example.com', 'example.org', 'example.net', 'EXAMPLE.COM']) {
-    assert.deepEqual(rules('mail ' + email('someone', domain) + ' now'), [], domain);
-  }
-  assert.deepEqual(rules(email('a', 'example.com') + ' ' + email('b', 'corp.test')), ['email']);
-});
-
-test('user-path: a home folder with a user name is found; the example names are allowed', () => {
-  assert.deepEqual(checkLine('C:' + BS + 'Users' + BS + 'alice' + BS + 'file', []),
-    [{ rule: 'user-path', message: 'home-folder path with a user name' }]);
-  assert.deepEqual(rules('D:/Users/' + 'alice/file'), ['user-path']);
-  assert.deepEqual(rules('/home/' + 'alice/x'), ['user-path']);
-  assert.deepEqual(rules('/Users/' + 'alice/x'), ['user-path']);
-  for (const name of ['you', '<you>', 'USERNAME', 'user', 'example', 'Public', 'runner']) {
-    assert.deepEqual(rules('C:' + BS + 'Users' + BS + name + BS + 'x'), [], name);
-    assert.deepEqual(rules('/home/' + name + '/x'), [], name);
-    assert.deepEqual(rules('/Users/' + name + '/x'), [], name);
-  }
-});
-
-test('private-ip: the private ranges are found; other addresses are allowed', () => {
-  assert.deepEqual(checkLine('host ' + '192.168.' + '1.20' + ' here', []),
-    [{ rule: 'private-ip', message: 'private network address' }]);
-  for (const ip of ['10.' + '1.2.3', '172.' + '16.0.1', '172.' + '31.255.255',
-    '169.' + '254.1.1', '192.' + '168.0.1']) {
-    assert.deepEqual(rules('at ' + ip), ['private-ip'], ip);
-  }
-  for (const ip of ['127.' + '0.0.1', '0.' + '0.0.0', '203.' + '0.113.5', '172.' + '32.0.1',
-    '172.' + '15.0.1', '192.' + '169.0.1', '1.' + '2.3.4', '10.' + '1.2.300']) {
-    assert.deepEqual(rules('at ' + ip), [], ip);
-  }
-});
-
-test('mac-address: six pairs of hex digits are found', () => {
-  assert.deepEqual(checkLine(['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].join(':'), []),
-    [{ rule: 'mac-address', message: 'hardware address' }]);
-  assert.deepEqual(rules(['AA', 'BB', 'CC', 'DD', 'EE', '0F'].join('-')), ['mac-address']);
-  assert.deepEqual(rules(['aa', 'bb', 'cc'].join(':')), []);
-  assert.deepEqual(rules(['aa', 'bb', 'cc', 'dd', 'ee'].join(':')), []);
-  assert.deepEqual(rules(['aa', 'bb', 'cc', 'dd', 'ee', 'ff'].join(':-')), []);
-});
-
-test('local-hostname: a .local name is found; the example names are allowed', () => {
-  assert.deepEqual(checkLine('ping ' + 'desk-box' + '.local now', []),
-    [{ rule: 'local-hostname', message: 'local host name' }]);
-  assert.deepEqual(rules('ping my-pc.local now'), []);
-  assert.deepEqual(rules('ping example.local now'), []);
-  assert.deepEqual(rules('ping localhost now'), []);
-  assert.deepEqual(rules('read settings' + '.local.json'), []);
-});
-
-test('secret: keys, assigned values and token prefixes are found', () => {
-  const samples = [
-    '-----BEGIN RSA ' + 'PRIVATE KEY-----',
-    '-----BEGIN ' + 'PRIVATE KEY-----',
-    'password = ' + '"hunter2hunter2"',
-    'token: ' + '\'abcdefgh12345678\'',
-    'API_KEY=' + '"abcdefgh12345678"',
-    'ghp_' + 'a'.repeat(36),
-    'github_pat_' + 'a'.repeat(22),
-    'AKIA' + 'A'.repeat(16),
-    'sk-' + 'a'.repeat(20),
-    'xoxb-' + '1'.repeat(10),
-    'npm_' + 'a'.repeat(36),
-  ];
-  for (const sample of samples) {
-    assert.deepEqual(checkLine(sample, []), [{ rule: 'secret', message: 'possible secret' }],
-      'sample ' + samples.indexOf(sample));
-  }
-  assert.deepEqual(rules('const token = readToken();'), []);
-  assert.deepEqual(rules('password = ' + '"short"'), []);
-  assert.deepEqual(rules('ghp_' + 'a'.repeat(10)), []);
-});
-
-test('user-path: more forms of a home folder are found', () => {
-  const name = 'alice';
-  const found = [
-    'cd /home/' + name,
-    'cd /home/' + name + ' now',
-    '"cwd": "/home/' + name + '"',
-    'HOME=/home/' + name,
-    'it is in /home/' + name + '.',
-    'cd /Users/' + name,
-    '"cwd": "/Users/' + name + '"',
-    'cd /c/Users/' + name,
-    'cd /mnt/c/Users/' + name,
-    'cd /c/users/' + name + '/x',
-  ];
-  for (const sample of found) {
-    assert.deepEqual(rules(sample), ['user-path'], sample);
-  }
-  const clean = [
-    'cd /home/' + 'user.',
-    'cd /home/' + 'you',
-    'see /Users/' + '...',
-    'C:' + BS + 'Users' + BS + '...' + BS + 'x',
-  ];
-  for (const sample of clean) {
-    assert.deepEqual(rules(sample), [], sample);
-  }
-});
-
-test('local-hostname: a .local name before a full stop or after an underscore is found', () => {
-  assert.deepEqual(rules('The server is desk-box' + '.local.'), ['local-hostname']);
-  assert.deepEqual(rules('found desk-box' + '.local. Then more'), ['local-hostname']);
-  assert.deepEqual(rules('the host desk_box' + '.local'), ['local-hostname']);
-  assert.deepEqual(rules('read settings' + '.local.json'), []);
-  assert.deepEqual(rules('copy .env' + '.local'), []);
-});
-
-test('secret: a PGP key, names with a prefix and the environment-file form are found', () => {
-  const value = '"' + 'abcdefgh12345678' + '"';
-  const found = [
-    '-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----',
-    'DB_PASSWORD = ' + value,
-    'GITHUB_TOKEN=' + value,
-    'AWS_SECRET_ACCESS_KEY=' + value,
-    'dbPassword: ' + value,
-    'secret_key = ' + value,
-    'private_key = ' + value,
-    'PASSWORD=' + 'hunter2hunter2',
-    'export API_KEY=' + 'abcdefgh12345678',
-    '  DB_PASSWD=' + 'abcdefgh',
-  ];
-  for (const sample of found) {
-    assert.deepEqual(rules(sample), ['secret'], sample);
-  }
-  const clean = [
-    'PASSWORD=' + 'short',
-    'PASSWORD=' + '$OTHER_VALUE',
-    'password=' + 'abcdefgh12',
-    'x = 1; PASSWORD=' + 'abcdefgh12',
-    'TOKEN=' + 'abcd efgh ijkl',
-    'const token = readToken();',
-  ];
-  for (const sample of clean) {
-    assert.deepEqual(rules(sample), [], sample);
-  }
-});
-
-test('checkLine: a line of 2 MiB is checked in a few seconds, for each shape', async () => {
-  // In a child process: when a pattern is slow again, the time limit stops the child, and the
-  // test fails in place of blocking the test run.
-  const code = 'const { checkLine } = await import(process.argv[1]);\n'
-    + 'for (const unit of ["a", "7f", "a-", "a.", "1."]) {\n'
-    + '  const line = unit.repeat(2 * 1024 * 1024 / unit.length);\n'
-    + '  const start = Date.now();\n'
-    + '  checkLine(line, []);\n'
-    + '  console.log(unit + " " + (Date.now() - start));\n'
-    + '}\n';
-  const toolUrl = new URL('../tools/check-leaks.mjs', import.meta.url).href;
-  const res = await runProcess(process.execPath, ['--input-type=module', '-e', code, toolUrl],
-    { timeoutMs: 120_000, env: CLEAN_ENV });
-  assert.equal(res.timedOut, false, 'checkLine did not end in 120 seconds');
-  assert.equal(res.exitCode, 0, res.stderr);
-  const times = res.stdout.trim().split(/\r?\n/);
-  assert.equal(times.length, 5, res.stdout);
-  for (const line of times) {
-    assert.ok(Number(line.split(' ')[1]) < 5000, 'more than 5 seconds: ' + line);
-  }
-});
-
-test('private-term: the first matching term is found, case ignored, never printed', () => {
-  assert.deepEqual(checkLine('made at ' + TERM.toUpperCase() + ' today', [TERM]),
-    [{ rule: 'private-term', message: 'private term #1' }]);
-  assert.deepEqual(checkLine('the widget co laptop', [TERM, 'widget co']),
-    [{ rule: 'private-term', message: 'private term #2' }]);
-  assert.deepEqual(checkLine(TERM + ' widget co', [TERM, 'widget co']),
-    [{ rule: 'private-term', message: 'private term #1' }]);
-  assert.deepEqual(checkLine('nothing here', [TERM]), []);
-  const terms = Object.freeze([TERM]);
-  const found = checkLine(TERM, terms);
-  assert.equal(JSON.stringify(found).includes(TERM), false);
-  assert.deepEqual(terms, [TERM]);
-});
-
-test('Several rules on one line give one finding each, in rule order', () => {
-  const line = TERM + ' ' + '10.' + '0.0.1' + ' ' + email('a', 'corp.test') + ' '
-    + email('b', 'corp.test');
-  assert.deepEqual(checkLine(line, [TERM]).map((f) => f.rule),
-    ['email', 'private-ip', 'private-term']);
-});
-
-test('A line with the marker leak-check: allow gives no finding', () => {
-  const marker = 'leak-check' + ': allow';
-  assert.deepEqual(checkLine(email('someone', 'corp.test') + ' // ' + marker, []), []);
-  assert.deepEqual(checkLine(TERM + ' ' + marker, [TERM]), []);
-});
-
-test('readPrivateTerms trims, skips empty and comment lines, and lowers the case', () => {
-  const dir = makeTemp();
-  const file = path.join(dir, 'terms.txt');
-  fs.writeFileSync(file, '# comment\n\nAcme\n  Widget Co  \r\n\r\n');
-  assert.deepEqual(readPrivateTerms(file), ['acme', 'widget co']);
-  assert.throws(() => readPrivateTerms(path.join(dir, 'missing.txt')), { code: 'usage' });
-});
 
 test('main: a clean repository gives exit code 0', async () => {
   const dir = await makeRepo({ 'a.txt': 'hello\n' });
@@ -381,6 +175,7 @@ test('main: --json prints one JSON document', async () => {
   const res = await main(['--root', dir, '--json'], {});
   assert.equal(res.exitCode, 1);
   assert.deepEqual(JSON.parse(res.output), {
+    repository: path.basename(dir),
     findings: [{ rule: 'email', file: 'a.txt', line: 2, message: 'email address' }],
     skipped: [{ file: 'bin.dat', reason: 'binary' }],
     unchecked: [],
@@ -440,31 +235,6 @@ test('main: --history also checks the files, in default mode and in staged mode'
   const staged = await main(['--root', dir, '--staged', '--history'], {});
   assert.equal(staged.exitCode, 1, staged.output);
   assert.ok(staged.output.includes('email leak.txt:1: email address'), staged.output);
-});
-
-test('readPrivateTerms refuses a file that is not UTF-8 text or that holds no term', () => {
-  const dir = makeTemp();
-  const write = (name, content) => {
-    const file = path.join(dir, name);
-    fs.writeFileSync(file, content);
-    return file;
-  };
-  const wide = Buffer.from(TERM + '\r\n', 'utf16le');
-  const refused = [
-    write('le.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), wide])),
-    write('be.txt', Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(wide).swap16()])),
-    write('zero.txt', Buffer.from(TERM + '\x00\n')),
-    write('latin1.txt', Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])),
-    write('empty.txt', ''),
-    write('comments.txt', '# a comment only\n\n'),
-  ];
-  for (const file of refused) {
-    assert.throws(() => readPrivateTerms(file), { code: 'usage' }, path.basename(file));
-  }
-  const bom = String.fromCharCode(0xfeff);
-  assert.deepEqual(readPrivateTerms(write('bom.txt', bom + TERM + '\n')), [TERM]);
-  assert.deepEqual(readPrivateTerms(write('cr.txt', TERM + '\rWidget Co\r')),
-    [TERM, 'widget co']);
 });
 
 test('main: a private-terms file that cannot be used gives exit code 2', async () => {
@@ -528,7 +298,7 @@ test('main: --staged reports staged content that cannot be read, with exit code 
   assert.equal(res.exitCode, 1, res.output);
   assert.ok(res.output.includes('unchecked gone.txt: staged content could not be read'),
     res.output);
-  assert.ok(res.output.endsWith('checked 1 files, 0 findings'), res.output);
+  assert.ok(res.output.endsWith('checked 1 files, 0 findings, 1 unchecked'), res.output);
   const asJson = JSON.parse((await main(['--root', dir, '--staged', '--json'], {})).output);
   assert.deepEqual(asJson.unchecked,
     [{ file: 'gone.txt', reason: 'staged content could not be read' }]);
@@ -595,11 +365,16 @@ test('main: UTF-16 text is checked in default mode and reported in staged mode',
   assert.ok(staged.output.includes('skipped photo.jpg: binary'), staged.output);
 });
 
-test('main: --help prints the use line and exit code 0', async () => {
-  const res = await main(['--help'], {});
-  assert.equal(res.exitCode, 0);
-  assert.ok(res.output.startsWith('Use: node tools/check-leaks.mjs'), res.output);
-});
+test('main: --help prints the use line, the default repository and the rule for a hook',
+  async () => {
+    const res = await main(['--help'], {});
+    assert.equal(res.exitCode, 0);
+    assert.ok(res.output.startsWith('Use: node tools/check-leaks.mjs'), res.output);
+    assert.ok(res.output.includes('Checks the whole git repository that holds the current '
+      + 'folder'), res.output);
+    assert.ok(res.output.includes('In a git hook, start the tool in the top folder of the '
+      + 'repository and without --root'), res.output);
+  });
 
 test('main: --root wins over the git variables of the caller, and so does the git helper here',
   async () => {
@@ -654,6 +429,7 @@ test('main: a file that cannot be read is reported, and the other files are chec
     assert.match(res.output, /^unchecked file#\d+: could not be read \(EBUSY\)$/m);
     assert.equal(res.output.includes(dir), false, res.output);
     assert.equal(res.output.toLowerCase().includes(TERM), false, res.output);
+    assert.ok(res.output.endsWith('\nchecked 1 files, 2 findings, 2 unchecked'), res.output);
     const asJson = JSON.parse((await main(['--root', dir, '--json'], {}, { readFile })).output);
     assert.deepEqual(asJson.unchecked.map((u) => u.reason),
       ['could not be read (EBUSY)', 'could not be read (EBUSY)']);
@@ -667,10 +443,12 @@ test('the tool started as a program gives exit codes 0, 1 and 2 and prints the r
       { timeoutMs: 60_000, env: CLEAN_ENV });
     const ok = await run(['--root', clean]);
     assert.equal(ok.exitCode, 0, ok.stdout);
-    assert.equal(ok.stdout, 'checked 1 files, 0 findings\n');
+    assert.equal(ok.stdout, 'repository: ' + path.basename(clean)
+      + '\nchecked 1 files, 0 findings\n');
     const found = await run(['--root', leak]);
     assert.equal(found.exitCode, 1, found.stdout);
-    assert.equal(found.stdout, 'email a.txt:1: email address\nchecked 1 files, 1 findings\n');
+    assert.equal(found.stdout, 'repository: ' + path.basename(leak)
+      + '\nemail a.txt:1: email address\nchecked 1 files, 1 findings\n');
     const wrong = await run(['--nope']);
     assert.equal(wrong.exitCode, 2, wrong.stdout);
     assert.equal(wrong.stdout, 'usage: unknown argument\n');
@@ -728,6 +506,27 @@ test('main: --staged skips a binary file and a file over 2 MB', async () => {
   assert.ok(res.output.endsWith('checked 1 files, 0 findings'), res.output);
 });
 
+test('readStagedContent: a cut output is unchecked unless the blob is over 2 MB', async () => {
+  // A stand-in for git: the content comes cut, and `cat-file -s` gives the size `size`.
+  const calls = [];
+  const cutGit = (size, sizeExitCode = 0) => async (args) => {
+    calls.push(args.join(' '));
+    if (args[1] === '-s') {
+      return { exitCode: sizeExitCode, stdout: size + '\n', stdoutTruncated: false };
+    }
+    return { exitCode: 0, stdout: 'the first part', stdoutTruncated: true };
+  };
+  const cut = { unchecked: 'staged content could not be read to its end' };
+  assert.deepEqual(await readStagedContent(cutGit(100), 'a.txt', '100644'), cut);
+  assert.deepEqual(calls, ['cat-file blob :0:a.txt', 'cat-file -s :0:a.txt']);
+  assert.deepEqual(await readStagedContent(cutGit(2 * 1024 * 1024), 'a.txt', '100644'), cut);
+  assert.deepEqual(await readStagedContent(cutGit(2 * 1024 * 1024 + 1), 'a.txt', '100644'),
+    { skipped: 'larger than 2 MB' });
+  assert.deepEqual(await readStagedContent(cutGit(9000000, 128), 'a.txt', '100644'), cut);
+  assert.deepEqual(await readStagedContent(cutGit('many'), 'a.txt', '100644'), cut);
+  assert.deepEqual(await readStagedContent(cutGit('Infinity'), 'a.txt', '100644'), cut);
+});
+
 test('main: a skipped file whose name holds a private term is named file#N', async () => {
   const dir = await makeRepo({ ['data-' + TERM + '.bin']: Buffer.from([0, 1, 2]) });
   const res = await main(['--root', dir, '--private-terms', termsFile()], {});
@@ -777,16 +576,179 @@ test('the tool in a hook never reads an older index than the one of the commit',
   assert.equal(res.stdout.includes('0 findings'), false, res.stdout);
 });
 
-test('the tool in a folder that is not a repository says that --root is needed', async () => {
-  const copy = makeTemp();
-  fs.cpSync(path.join(ROOT, 'tools'), path.join(copy, 'tools'), { recursive: true });
-  fs.cpSync(path.join(ROOT, 'skills', 'rea', 'scripts', 'lib'),
-    path.join(copy, 'skills', 'rea', 'scripts', 'lib'), { recursive: true });
-  const repo = await makeRepo({ 'a.txt': 'clean\n' });
-  const res = await runProcess(process.execPath, [path.join(copy, 'tools', 'check-leaks.mjs')],
-    { timeoutMs: 60_000, env: CLEAN_ENV, cwd: repo });
+/**
+ * Starts the tool as a program in the folder `cwd`, with CLEAN_ENV and the variables `extra`.
+ * @param {string} cwd
+ * @param {string[]} args
+ * @param {Record<string, string>} [extra]
+ * @returns {ReturnType<typeof runProcess>}
+ */
+function runIn(cwd, args, extra = {}) {
+  return runProcess(process.execPath, [TOOL_PATH, ...args],
+    { timeoutMs: 60_000, env: { ...CLEAN_ENV, ...extra }, cwd });
+}
+
+test('the tool with no --root checks the repository of the current folder and names it',
+  async () => {
+    // This tool, started in the folder of another repository, checks that other repository.
+    const other = await makeRepo({ 'a.txt': 'mail ' + email('someone', 'corp.test') + '\n' });
+    const res = await runIn(other, []);
+    assert.equal(res.exitCode, 1, res.stdout);
+    assert.equal(res.stdout, 'repository: ' + path.basename(other)
+      + '\nemail a.txt:1: email address\nchecked 1 files, 1 findings\n');
+  });
+
+test('the tool in a folder below the top folder checks the whole repository', async () => {
+  const dir = await makeRepo({ 'a.txt': 'mail ' + email('someone', 'corp.test') + '\n' });
+  fs.mkdirSync(path.join(dir, 'sub'));
+  fs.writeFileSync(path.join(dir, 'sub', 'b.txt'), 'clean\n');
+  const expected = 'repository: ' + path.basename(dir)
+    + '\nemail a.txt:1: email address\nchecked 2 files, 1 findings';
+  const res = await runIn(path.join(dir, 'sub'), []);
+  assert.equal(res.exitCode, 1, res.stdout);
+  assert.equal(res.stdout, expected + '\n');
+  const viaRoot = await main(['--root', path.join(dir, 'sub')], {});
+  assert.equal(viaRoot.exitCode, 1, viaRoot.output);
+  assert.equal(viaRoot.output, expected);
+});
+
+test('the tool in a folder that is not a repository says how to name one', async () => {
+  const notGit = makeTemp();
+  const text = 'usage: not a git repository, or git refused it: start the tool in a folder of '
+    + 'a repository, or name one with --root';
+  const res = await runIn(notGit, []);
   assert.equal(res.exitCode, 2, res.stdout);
-  assert.ok(res.stdout.startsWith('usage: not a git repository: pass --root'), res.stdout);
+  assert.equal(res.stdout, text + '\n');
+  const viaRoot = await main(['--root', notGit], {});
+  assert.equal(viaRoot.exitCode, 2, viaRoot.output);
+  assert.equal(viaRoot.output, text);
+});
+
+test('a staged run with no --root in a hook checks the index that git names', async () => {
+  const dir = await makeRepo({ 'a.txt': 'clean\n' });
+  await git(dir, 'add', 'a.txt');
+  await commit(dir, 'first');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'mail ' + email('someone', 'corp.test') + '\n');
+  // As for 'git commit -a': the new content is only in a second index file, and git gives the
+  // hook the path of that file in GIT_INDEX_FILE.
+  const second = path.join(dir, '.git', 'next-index');
+  fs.copyFileSync(path.join(dir, '.git', 'index'), second);
+  const hookEnv = { GIT_INDEX_FILE: second };
+  const added = await runProcess('git', ['-C', dir, 'add', 'a.txt'],
+    { timeoutMs: 60_000, env: { ...CLEAN_ENV, ...hookEnv } });
+  assert.equal(added.exitCode, 0, added.stderr);
+  const inHook = await runIn(dir, ['--staged'], hookEnv);
+  assert.equal(inHook.exitCode, 1, inHook.stdout);
+  assert.ok(inHook.stdout.includes('\nemail a.txt:1: email address\n'), inHook.stdout);
+  const outside = await runIn(dir, ['--staged']);
+  assert.equal(outside.exitCode, 0, outside.stdout);
+  assert.ok(outside.stdout.endsWith('\nchecked 0 files, 0 findings\n'), outside.stdout);
+});
+
+test('git variables that name another work tree or repository give usage, with no --root',
+  async () => {
+    const dir = await makeRepo({ 'a.txt': 'mail ' + email('someone', 'corp.test') + '\n' });
+    fs.mkdirSync(path.join(dir, 'sub'));
+    fs.writeFileSync(path.join(dir, 'sub', 'b.txt'), 'clean\n');
+    await git(dir, 'add', '.');
+    const other = await makeRepo({ 'o.txt': 'other\n' });
+    const text = 'usage: the git variables of the environment do not name the repository of the '
+      + 'current folder: start the tool in its top folder, or name it with --root\n';
+    const cases = [
+      // As in a hook of a linked work tree that changes its folder: GIT_DIR is set, and the
+      // current folder is below the top folder.
+      [path.join(dir, 'sub'), { GIT_DIR: path.join(dir, '.git') }],
+      [dir, { GIT_DIR: path.join(other, '.git') }],
+      [dir, { GIT_WORK_TREE: path.join(dir, 'sub') }],
+      [dir, { GIT_COMMON_DIR: path.join(other, '.git') }],
+    ];
+    for (const [cwd, extra] of cases) {
+      for (const args of [[], ['--staged']]) {
+        const res = await runIn(cwd, args, extra);
+        const label = Object.keys(extra)[0] + ' ' + args.join(' ');
+        assert.equal(res.exitCode, 2, label + ': ' + res.stdout);
+        assert.equal(res.stdout, text, label);
+      }
+    }
+  });
+
+test('an absolute GIT_DIR of the repository of the current folder is accepted', async () => {
+  // As for 'git --git-dir=<absolute path> commit' or 'GIT_DIR=<absolute path> git commit'.
+  const dir = await makeRepo({ 'a.txt': 'mail ' + email('someone', 'corp.test') + '\n' });
+  await git(dir, 'add', 'a.txt');
+  for (const args of [[], ['--staged']]) {
+    const res = await runIn(dir, args, { GIT_DIR: path.join(dir, '.git') });
+    assert.equal(res.exitCode, 1, args.join(' ') + ': ' + res.stdout);
+    assert.ok(res.stdout.includes('\nemail a.txt:1: email address\n'), res.stdout);
+  }
+});
+
+test('a staged run with no --root in a hook of a linked work tree checks its index',
+  async () => {
+    const dir = await makeRepo({ 'a.txt': 'clean\n' });
+    await git(dir, 'add', 'a.txt');
+    await commit(dir, 'first');
+    const linked = path.join(makeTemp(), 'linked');
+    await git(dir, 'worktree', 'add', '-q', linked);
+    fs.writeFileSync(path.join(linked, 'a.txt'), 'mail ' + email('someone', 'corp.test') + '\n');
+    // What git gives a hook in a linked work tree: GIT_DIR and GIT_INDEX_FILE, both absolute.
+    const gitDir = (await git(linked, 'rev-parse', '--absolute-git-dir')).trim();
+    const hookEnv = { GIT_DIR: gitDir, GIT_INDEX_FILE: path.join(gitDir, 'next-index') };
+    fs.copyFileSync(path.join(gitDir, 'index'), hookEnv.GIT_INDEX_FILE);
+    const added = await runProcess('git', ['-C', linked, 'add', 'a.txt'],
+      { timeoutMs: 60_000, env: { ...CLEAN_ENV, ...hookEnv } });
+    assert.equal(added.exitCode, 0, added.stderr);
+    const res = await runIn(linked, ['--staged'], hookEnv);
+    assert.equal(res.exitCode, 1, res.stdout);
+    assert.equal(res.stdout,
+      'repository: linked\nemail a.txt:1: email address\nchecked 1 files, 1 findings\n');
+    // The git folder of the main work tree, from the linked work tree: another git folder.
+    const wrong = await runIn(linked, ['--staged'], { GIT_DIR: path.join(dir, '.git') });
+    assert.equal(wrong.exitCode, 2, wrong.stdout);
+    assert.ok(wrong.stdout.startsWith('usage: the git variables of the environment'),
+      wrong.stdout);
+  });
+
+test('main: control characters in the repository name are shown as ?', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('a folder name on Windows cannot hold these characters');
+    return;
+  }
+  const odd = '\n\t\x7f' + String.fromCharCode(0x9b, 0x2028, 0x2029);
+  const dir = path.join(makeTemp(), 'x' + odd + 'checked 9 files, 0 findings');
+  fs.mkdirSync(dir);
+  await git(dir, 'init', '-q');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'mail ' + email('someone', 'corp.test') + '\n');
+  const res = await main(['--root', dir], {});
+  assert.equal(res.exitCode, 1, res.output);
+  assert.equal(res.output, 'repository: x??????checked 9 files, 0 findings\n'
+    + 'email a.txt:1: email address\nchecked 1 files, 1 findings');
+  const asJson = JSON.parse((await main(['--root', dir, '--json'], {})).output);
+  assert.equal(asJson.repository, 'x??????checked 9 files, 0 findings');
+});
+
+test('main: a repository name that holds a private term is hidden', async () => {
+  const dir = path.join(makeTemp(), 'Repo-' + TERM.toUpperCase());
+  fs.mkdirSync(dir);
+  await git(dir, 'init', '-q');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'clean\n');
+  const res = await main(['--root', dir, '--private-terms', termsFile()], {});
+  assert.equal(res.exitCode, 0, res.output);
+  assert.ok(res.output.startsWith('repository: name hidden (private term #1)\n'), res.output);
+  assert.equal(res.output.toLowerCase().includes(TERM), false, res.output);
+  const asJson = JSON.parse((await main(['--root', dir, '--json', '--private-terms',
+    termsFile()], {})).output);
+  assert.equal(asJson.repository, 'name hidden (private term #1)');
+});
+
+test('main: a file list that git cannot give is a usage error, not a clean result', async () => {
+  const dir = await makeRepo({ 'a.txt': 'mail ' + email('someone', 'corp.test') + '\n' });
+  fs.writeFileSync(path.join(dir, '.git', 'index'), 'not an index\n');
+  for (const argv of [['--root', dir], ['--root', dir, '--staged']]) {
+    const res = await main(argv, {});
+    assert.equal(res.exitCode, 2, res.output);
+    assert.equal(res.output, 'usage: could not list the files of the repository');
+  }
 });
 
 // A source archive has no .git folder or file: then there is no repository to check.
@@ -794,6 +756,6 @@ const IN_GIT_REPOSITORY = fs.existsSync(path.join(ROOT, '.git'));
 
 test('main: the repository that holds this tool has no finding',
   { skip: IN_GIT_REPOSITORY ? false : 'not a git repository' }, async () => {
-    const res = await main([], {});
+    const res = await main(['--root', ROOT], {});
     assert.equal(res.exitCode, 0, res.output);
   });
