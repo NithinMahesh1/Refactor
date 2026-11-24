@@ -294,6 +294,64 @@ test('script interpreter cut never splits a character', () => {
   });
 });
 
+/**
+ * The interpreter text of a file whose first line is `#!` and `line`.
+ * @param {string} line
+ * @returns {string}
+ */
+function interpreterOf(line) {
+  const buf = Buffer.from('#!' + line + '\n');
+  return identifyBytes(buf, buf.length).details.interpreter;
+}
+
+// The direction and zero-width characters (the Unicode property Default_Ignorable_Code_Point),
+// as ranges of code points: first and last.
+const HIDDEN_RANGES = [
+  [0x00ad, 0x00ad], [0x034f, 0x034f], [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5],
+  [0x180b, 0x180f], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x206f], [0x3164, 0x3164],
+  [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfff8], [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a], [0xe0000, 0xe0fff],
+];
+
+test('script interpreter shows a tab as one space', () => {
+  assert.strictEqual(interpreterOf('/usr/bin/env\tnode'), '/usr/bin/env node');
+  assert.strictEqual(interpreterOf('/bin/sh\t\t-e'), '/bin/sh  -e');
+  // A tab at either end goes with the trim.
+  assert.strictEqual(interpreterOf('\t/bin/sh\t'), '/bin/sh');
+});
+
+test('script interpreter shows each direction and zero-width character as U+FFFD', () => {
+  const R = String.fromCharCode(0xfffd);
+  let checked = 0;
+  for (const [first, last] of HIDDEN_RANGES) {
+    for (let cp = first; cp <= last; cp++) {
+      assert.strictEqual(interpreterOf('a' + String.fromCodePoint(cp) + 'b'), 'a' + R + 'b',
+        'U+' + cp.toString(16));
+      checked += 1;
+    }
+  }
+  assert.strictEqual(checked, 4174);
+});
+
+test('script interpreter keeps other characters, and trims before it replaces', () => {
+  // Letters, an emoji, a combining accent, spaces with a width, the line and paragraph
+  // separators and the object replacement character stay.
+  for (const cp of [0xe9, 0x4e2d, 0x1f600, 0x301, 0xa0, 0x200a, 0x2028, 0x2029, 0xfffc]) {
+    const c = String.fromCodePoint(cp);
+    assert.strictEqual(interpreterOf('a' + c + 'b'), 'a' + c + 'b', 'U+' + cp.toString(16));
+  }
+  // A zero-width space is not white space, so the trim keeps it and it becomes U+FFFD. U+FEFF
+  // is white space for the trim: at the end of the line the trim removes it. Right after #!
+  // the decoder reads it as a byte order mark and leaves it out.
+  const R = String.fromCharCode(0xfffd);
+  const zeroWidthSpace = String.fromCodePoint(0x200b);
+  const byteOrderMark = String.fromCodePoint(0xfeff);
+  assert.strictEqual(interpreterOf(zeroWidthSpace + '/bin/sh' + zeroWidthSpace),
+    R + '/bin/sh' + R);
+  assert.strictEqual(interpreterOf('/bin/sh' + byteOrderMark), '/bin/sh');
+  assert.strictEqual(interpreterOf(byteOrderMark + '/bin/sh'), '/bin/sh');
+});
+
 test('cut MZ header', () => {
   for (const len of [2, 0x3f]) {
     const buf = Buffer.alloc(len);

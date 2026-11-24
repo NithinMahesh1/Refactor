@@ -288,3 +288,42 @@ test('tool.engine keeps only name and version', () => {
   assert.deepEqual(Object.keys(record.tool.engine), ['name', 'version']);
   assert.strictEqual(record.tool.engine.install_dir, undefined);
 });
+
+/**
+ * Makes `levels` objects (or arrays), each one inside the one before: { a: { a: {} } } or
+ * [[[]]] for 3 levels.
+ * @param {number} levels
+ * @param {boolean} [arrays]
+ * @returns {object | unknown[]}
+ */
+function nested(levels, arrays = false) {
+  let value = arrays ? [] : {};
+  for (let i = 1; i < levels; i++) {
+    value = arrays ? [value] : { a: value };
+  }
+  return value;
+}
+
+const TOO_DEEP = ': arrays and objects must not be nested more than 100 levels deep';
+
+test('makeEvidence accepts data nested 100 levels deep', () => {
+  // result is level 1. In parameters, parameters is level 1 and parameters.list level 2.
+  const record = makeEvidence({ ...validInput(), result: nested(100) });
+  assert.deepStrictEqual(record.result, nested(100));
+  const withList = makeEvidence({ ...validInput(), parameters: { list: nested(99, true) } });
+  assert.deepStrictEqual(withList.parameters, { list: nested(99, true) });
+});
+
+test('makeEvidence refuses data nested more than 100 levels deep and names the place', () => {
+  assert.throws(() => makeEvidence({ ...validInput(), result: nested(101) }),
+    { name: 'TypeError', message: 'result' + '.a'.repeat(100) + TOO_DEEP });
+  assert.throws(() => makeEvidence({ ...validInput(), parameters: { list: nested(100, true) } }),
+    { name: 'TypeError', message: 'parameters.list' + '[0]'.repeat(99) + TOO_DEEP });
+});
+
+test('makeEvidence gives TypeError, not RangeError, for data nested 20000 levels deep', () => {
+  // JSON.parse accepts data this deep, so a result file of the engine can hold it.
+  const result = JSON.parse('{"a":'.repeat(19999) + '{}' + '}'.repeat(19999));
+  assert.throws(() => makeEvidence({ ...validInput(), result }),
+    { name: 'TypeError', message: 'result' + '.a'.repeat(100) + TOO_DEEP });
+});

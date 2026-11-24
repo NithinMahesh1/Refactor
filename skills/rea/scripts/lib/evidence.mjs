@@ -9,6 +9,10 @@ export const ERROR_SCHEMA = 'refactor.error/1';
 // package.json: the skill folder is installed alone.
 export const TOOL_VERSION = '0.1.0';
 export const CONFIDENCE_LEVELS = Object.freeze(['observed', 'derived', 'inferred']);
+// The deepest that arrays and objects in `parameters` and `result` may be nested (`parameters`
+// and `result` themselves are level 1). The check calls itself once for each level, so data
+// that is nested much deeper would use up the stack and give a RangeError.
+const MAX_JSON_DEPTH = 100;
 
 /**
  * Makes an Error that carries a machine-readable `code` (and optional `details`).
@@ -109,9 +113,12 @@ function isStringArray(value) {
  * object, with only JSON data inside and no cycle. Anything else throws TypeError whose
  * message starts with `where`, the place of the bad value (for example "result.details.bits").
  * The copy shares no object or array with `value`. A key such as "__proto__" stays a key.
+ * Arrays and objects are nested at most MAX_JSON_DEPTH (100) levels deep. The value of the first
+ * call is level 1; an array or an object at level 101 throws TypeError with its place.
  * @param {unknown} value
  * @param {string} where
- * @param {Set<object>} [parents]  the arrays and objects that hold `value` (to find a cycle)
+ * @param {Set<object>} [parents]  the arrays and objects that hold `value` (to find a cycle;
+ *   their number is the level of `value` minus 1)
  * @returns {unknown}
  */
 function copyJsonData(value, where, parents = new Set()) {
@@ -129,6 +136,10 @@ function copyJsonData(value, where, parents = new Set()) {
   }
   if (parents.has(value)) {
     throw new TypeError(`${where}: a value must not hold itself`);
+  }
+  if (parents.size >= MAX_JSON_DEPTH) {
+    throw new TypeError(
+      `${where}: arrays and objects must not be nested more than ${MAX_JSON_DEPTH} levels deep`);
   }
   if (Array.isArray(value)) {
     parents.add(value);
@@ -165,6 +176,7 @@ function copyJsonData(value, where, parents = new Set()) {
  * - confidence: one of CONFIDENCE_LEVELS.
  * - result: plain object of JSON data. JSON data: see copyJsonData. The message for a bad
  *   value names its place, for example "result.details.bits: undefined is not allowed".
+ *   Arrays and objects in parameters and in result are nested at most 100 levels deep.
  *   The record holds copies of parameters and result.
  * - coverage: object; coverage.examined string; coverage.not_examined array of strings;
  *   coverage.truncated boolean (default false); coverage.next_cursor string or null (default null).

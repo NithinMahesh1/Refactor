@@ -156,10 +156,15 @@ function isMainModule() {
 
 if (isMainModule()) {
   const { exitCode, output } = await main(process.argv.slice(2));
-  // A reader that closes stdout early (for example `| head -c 0`) makes the write fail. That
-  // is not an error of this script: print nothing on stderr (no stack trace with the path of
-  // this script) and keep the exit code.
-  process.stdout.on('error', () => {});
+  // A reader that closes stdout early (for example `| head -c 0`) makes the write fail with
+  // EPIPE. That is not an error of this script: print nothing on stderr (no stack trace with
+  // the path of this script) and keep the exit code. Any other write error means that the
+  // output is lost: exit code 1, and nothing on stderr either.
+  process.stdout.on('error', (err) => {
+    if (err.code !== 'EPIPE') {
+      process.exitCode = 1;
+    }
+  });
   process.stdout.write(output + '\n');
   process.exitCode = exitCode;
 }

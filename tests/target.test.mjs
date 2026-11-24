@@ -136,6 +136,41 @@ test('resolveTarget refuses them before any file system call', async () => {
   });
 });
 
+test('resolveTarget refuses them before any call of node:fs or node:fs/promises', async () => {
+  await withTempDir(async (dir) => {
+    // Every function of both modules counts its calls, not only stat. A name that does not
+    // start with a lower-case letter (a class, or an inner helper) stays as it is.
+    const saved = [];
+    let calls = 0;
+    for (const mod of [fs, fsPromises]) {
+      for (const [name, real] of Object.entries(mod)) {
+        if (typeof real === 'function' && /^[a-z]/.test(name)) {
+          saved.push([mod, name, real]);
+          mod[name] = function counted(...args) {
+            calls += 1;
+            return real.apply(this, args);
+          };
+        }
+      }
+    }
+    syncBuiltinESMExports();
+    try {
+      for (const unsafePath of UNSAFE_PATHS) {
+        await assert.rejects(resolveTarget(unsafePath), UNSAFE);
+      }
+      assert.strictEqual(calls, 0);
+      // The counters work: a local path makes at least one call.
+      await assert.rejects(resolveTarget(path.join(dir, 'missing.bin')), { code: 'not_found' });
+      assert.ok(calls > 0);
+    } finally {
+      for (const [mod, name, real] of saved) {
+        mod[name] = real;
+      }
+      syncBuiltinESMExports();
+    }
+  });
+});
+
 test('resolveTarget refuses a relative path when the current folder is a device path',
   { skip: process.platform !== 'win32' }, async () => {
     await withTempDir(async (dir) => {

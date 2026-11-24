@@ -10,10 +10,14 @@ const MACHO_CPU_NAMES = new Map([
   [0x0100000c, 'arm64'],
 ]);
 
-// Control characters (U+0000 to U+001F, U+007F to U+009F).
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+// The characters that the interpreter text never shows: control characters (U+0000 to U+001F,
+// U+007F to U+009F), and every character with the Unicode property Default_Ignorable_Code_Point.
+// That property holds every direction character (for example U+202E) and every zero-width
+// character (for example U+200B). Such characters can hide or reorder text when a person reads
+// the output.
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\p{Default_Ignorable_Code_Point}]/gu;
 
-// The character that takes the place of each control character: U+FFFD.
+// The character that takes the place of each of them: U+FFFD.
 const REPLACEMENT_CHAR = String.fromCharCode(0xfffd);
 
 /**
@@ -323,10 +327,12 @@ export function identifyBytes(head, fileSize) {
     if (end === -1) {
       end = b.length;
     }
-    // Trim first (this removes the CR of a CRLF line end), then show each control character
-    // as U+FFFD. The cut at 100 characters never splits a character of 2 UTF-16 units.
+    // Trim first (this removes the CR of a CRLF line end), then show each tab as one space and
+    // each of the HIDDEN_CHARS as U+FFFD. The cut at 100 characters (code points) never splits
+    // a character of 2 UTF-16 units.
     const line = decoder.decode(b.subarray(2, end)).trim()
-      .replace(CONTROL_CHARS, REPLACEMENT_CHAR);
+      .replaceAll('\t', ' ')
+      .replace(HIDDEN_CHARS, REPLACEMENT_CHAR);
     const interpreter = Array.from(line).slice(0, 100).join('');
     return { type: 'script', details: { interpreter } };
   }

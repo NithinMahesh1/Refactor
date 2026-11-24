@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -22,6 +24,43 @@ const UNSAFE_MESSAGE =
  */
 function runScript(args) {
   return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 60000 });
+}
+
+/**
+ * Collects the stderr text of a child process and waits until it has ended.
+ * @param {import('node:child_process').ChildProcess} child A child with a stderr pipe.
+ * @returns {Promise<{exitCode: number | null, stderr: string}>}
+ */
+function collectExit(child) {
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (text) => {
+    stderr += text;
+  });
+  return new Promise((resolve) => {
+    child.on('close', (exitCode) => {
+      resolve({ exitCode, stderr });
+    });
+  });
+}
+
+/**
+ * Replaces the function `stat` of node:fs/promises (lib/target.mjs reads the file size with
+ * it) while `fn` runs, and puts the real function back after it.
+ * @param {(realStat: Function) => Function} makeStat Returns the function to use in its place.
+ * @param {() => Promise<void>} fn
+ * @returns {Promise<void>}
+ */
+async function withStat(makeStat, fn) {
+  const realStat = fsPromises.stat;
+  fsPromises.stat = makeStat(realStat);
+  syncBuiltinESMExports();
+  try {
+    await fn();
+  } finally {
+    fsPromises.stat = realStat;
+    syncBuiltinESMExports();
+  }
 }
 
 test('text file', () => {
@@ -398,6 +437,50 @@ test('a reader that closes stdout early gets no stack trace on stderr', { timeou
     }
   });
 
+test('a reader that closes stdout early keeps exit code 2 for an error record',
+  { timeout: 60000 }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
+    try {
+      const child = spawn(process.execPath, [SCRIPT, path.join(dir, 'missing.txt')],
+        { stdio: ['ignore', 'pipe', 'pipe'] });
+      // Close the reading end at once: the script then writes into a closed pipe (EPIPE).
+      child.stdout.destroy();
+      const { exitCode, stderr } = await collectExit(child);
+      assert.strictEqual(stderr, '');
+      assert.strictEqual(exitCode, 2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+test('a stdout that cannot be written gives exit code 1 and nothing on stderr',
+  { timeout: 60000 }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
+    try {
+      const filePath = path.join(dir, 'sample.txt');
+      fs.writeFileSync(filePath, 'hello, world\n');
+      const outPath = path.join(dir, 'stdout.txt');
+      fs.writeFileSync(outPath, '');
+      // A record and an error record: the output is lost in both cases.
+      for (const target of [filePath, path.join(dir, 'missing.txt')]) {
+        // The child gets a file that is open for reading only as its stdout, so its write
+        // fails with an error that is not EPIPE.
+        const fd = fs.openSync(outPath, 'r');
+        let child;
+        try {
+          child = spawn(process.execPath, [SCRIPT, target], { stdio: ['ignore', fd, 'pipe'] });
+        } finally {
+          fs.closeSync(fd);
+        }
+        const { exitCode, stderr } = await collectExit(child);
+        assert.strictEqual(stderr, '');
+        assert.strictEqual(exitCode, 1);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
 test('main() answers only after the file is closed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
   const realClose = fs.close;
@@ -472,3 +555,52 @@ test('a file that changes after its size was read gives no wrong record', async 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a file that grows or shrinks after its size was read gives unreadable',
+  { timeout: 60000 }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
+    try {
+      const filePath = path.join(dir, 'changing.bin');
+      const changes = [
+        () => fs.appendFileSync(filePath, 'more'),
+        () => fs.truncateSync(filePath, 5),
+      ];
+      for (const change of changes) {
+        fs.writeFileSync(filePath, 'hello, world\n');
+        // The file changes right after its size (13 bytes) was read, before its bytes are read.
+        const makeStat = (realStat) => async (...args) => {
+          const info = await realStat(...args);
+          change();
+          return info;
+        };
+        await withStat(makeStat, async () => {
+          const { exitCode, output } = await main([filePath]);
+          assert.strictEqual(exitCode, 2);
+          assert.deepStrictEqual(JSON.parse(output), {
+            schema: 'refactor.error/1',
+            error: { code: 'unreadable', message: 'the file changed while it was read' },
+          });
+        });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+test('an unexpected error gives unreadable and never shows its own message',
+  { timeout: 60000 }, async () => {
+    // A size answer whose check fails with an error that has no code and names a folder.
+    const makeStat = () => async () => ({
+      isDirectory() {
+        throw new Error('failure in ' + os.tmpdir());
+      },
+    });
+    await withStat(makeStat, async () => {
+      const { exitCode, output } = await main(['sample.bin']);
+      assert.strictEqual(exitCode, 2);
+      assert.deepStrictEqual(JSON.parse(output), {
+        schema: 'refactor.error/1',
+        error: { code: 'unreadable', message: 'the file cannot be read' },
+      });
+    });
+  });
