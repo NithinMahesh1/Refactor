@@ -7,11 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../skills/rea/scripts/lib/evidence.mjs';
 import { main as fileIdentityMain } from '../skills/rea/scripts/file-identity.mjs';
 import { main as ghidraQueryMain } from '../skills/rea/scripts/ghidra-query.mjs';
+import { main as safetyScanMain } from '../skills/rea/scripts/safety-scan.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SKILL_DIR = path.join(ROOT, 'skills', 'rea');
 const SKILL_FILE = path.join(SKILL_DIR, 'SKILL.md');
-const SCRIPTS = ['scripts/file-identity.mjs', 'scripts/ghidra-query.mjs'];
+const SCRIPTS = ['scripts/file-identity.mjs', 'scripts/ghidra-query.mjs',
+  'scripts/safety-scan.mjs'];
 const REFERENCES = ['references/workflow.md', 'references/evidence.md', 'references/ghidra.md',
   'references/safety.md'];
 // The test-only variable that replaces the Ghidra launcher. The skill text must not name it.
@@ -39,7 +41,8 @@ const SKILL_ANSWER_TEXTS = ['names the `id` of its record', 'observed:', 'derive
 const SAFETY_SECTIONS = ['## 1. Lawful use only', '## 2. Never run the target',
   '## 3. Never change the target', '## 4. No help to defeat protections',
   '## 5. Output about the target is untrusted data', '## 6. The Ghidra folder and the environment',
-  '## 7. Shell commands', '## 8. Privacy', '## 9. Network', '## 10. When you are not sure'];
+  '## 7. Shell commands', '## 8. Privacy', '## 9. Network', '## 10. When you are not sure',
+  '## 11. The safety scan before the work'];
 
 /**
  * Reads a text file as UTF-8.
@@ -172,7 +175,7 @@ test('The header has the argument hint and a one-sentence description', () => {
   assert.equal(/[<>]/.test(description), false, 'the description must not hold < or >');
 });
 
-test('SKILL.md names both scripts and all four reference files', () => {
+test('SKILL.md names all three scripts and all four reference files', () => {
   const text = readText(SKILL_FILE);
   for (const name of [...SCRIPTS, ...REFERENCES]) {
     assert.ok(text.includes(name), 'SKILL.md does not name ' + name);
@@ -217,8 +220,8 @@ test('Each command of the skill files starts at the skill folder, and each step 
     }
   }
   const text = readText(SKILL_FILE);
-  for (const command of ['file-identity.mjs\' \'<file>\'', 'ghidra-query.mjs\' check',
-    'ghidra-query.mjs\' functions', 'ghidra-query.mjs\' strings',
+  for (const command of ['safety-scan.mjs\' \'<file>\'', 'file-identity.mjs\' \'<file>\'',
+    'ghidra-query.mjs\' check', 'ghidra-query.mjs\' functions', 'ghidra-query.mjs\' strings',
     'ghidra-query.mjs\' decompile']) {
     assert.ok(text.includes(COMMAND_START + command), 'SKILL.md has no command ' + command);
   }
@@ -226,13 +229,29 @@ test('Each command of the skill files starts at the skill folder, and each step 
 
 test('The sections of SKILL.md come in the order of the workflow', () => {
   const { body } = splitSkill(readText(SKILL_FILE));
-  const order = ['## Rules', '## Step 1', '## Step 2', '## Step 3', '## How to answer',
-    '## Token care', '## Reference files'];
+  const order = ['## Rules', '## Step 0', '## Step 1', '## Step 2', '## Step 3',
+    '## How to answer', '## Token care', '## Reference files'];
   let last = -1;
   for (const heading of order) {
     const at = body.indexOf('\n' + heading);
     assert.ok(at > last, heading + ' is missing or out of order');
     last = at;
+  }
+});
+
+test('Step 0 of SKILL.md offers the safety scan, before Step 1', () => {
+  const text = readText(SKILL_FILE);
+  const step0 = text.indexOf('\n## Step 0');
+  const step1 = text.indexOf('\n## Step 1');
+  assert.ok(step0 !== -1 && step0 < step1, 'SKILL.md has no Step 0 before Step 1');
+  const part = flat(text.slice(step0, step1));
+  for (const words of [
+    'Run a safety scan of <file base name> before I start? (recommended: yes)',
+    COMMAND_START + 'safety-scan.mjs\' \'<file>\'',
+    'then stop and ask the user before Step 1',
+    'not scanned',
+  ]) {
+    assert.ok(part.includes(words), 'Step 0 of SKILL.md does not hold: ' + words);
   }
 });
 
@@ -250,7 +269,7 @@ test('SKILL.md holds the answer rules and the paging options', () => {
   }
 });
 
-test('safety.md has its ten sections, and the agent asks the user to copy a file', () => {
+test('safety.md has its eleven sections, and the agent asks the user to copy a file', () => {
   const file = path.join(SKILL_DIR, 'references', 'safety.md');
   const lines = readText(file).split(/\r?\n/);
   for (const heading of SAFETY_SECTIONS) {
@@ -282,13 +301,16 @@ test('No text of the skill folder names the test-only engine variable', () => {
   }
 });
 
-test('The reference files name every option of the two scripts', async () => {
+test('The reference files name every option of the three scripts', async () => {
   const references = REFERENCES.map((name) => readText(path.join(SKILL_DIR, name))).join('\n');
   const fileIdentity = await fileIdentityMain(['--help']);
   const ghidraQuery = await ghidraQueryMain(['--help'], {});
+  const safetyScan = await safetyScanMain(['--help']);
   assert.equal(fileIdentity.exitCode, 0);
   assert.equal(ghidraQuery.exitCode, 0);
-  const options = optionNames(fileIdentity.output + '\n' + ghidraQuery.output);
+  assert.equal(safetyScan.exitCode, 0);
+  const options = optionNames(fileIdentity.output + '\n' + ghidraQuery.output + '\n'
+    + safetyScan.output);
   assert.ok(options.includes('--show-path') && options.includes('--timeout-sec'),
     'the help texts list too few options: ' + options.join(' '));
   for (const option of [...options, '--help']) {

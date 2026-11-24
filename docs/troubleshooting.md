@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-This document lists the error codes and the messages of the two scripts and of the leak check,
+This document lists the error codes and the messages of the three scripts and of the leak check,
 each with its cause and its fix. A script prints an error record, for example:
 
 ```json
@@ -11,13 +11,14 @@ each with its cause and its fix. A script prints an error record, for example:
 
 Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in a message.
 
-## Error codes of the two scripts
+## Error codes of the three scripts
 
 ### `usage` (exit code 2)
 
-- `give exactly one file path` (`file-identity.mjs`), `give the path of the program file`,
-  `give only one program file`, `give one of: check, functions, strings, decompile`,
-  `too many arguments for check` (`ghidra-query.mjs`)
+- `give exactly one file path` (`file-identity.mjs` and `safety-scan.mjs`),
+  `give the path of the program file`, `give only one program file`,
+  `give one of: check, functions, strings, decompile`, `too many arguments for check`
+  (`ghidra-query.mjs`)
   - Cause: a command or a path is missing, or there is one too many.
   - Fix: run the script with `--help`, and give the command and one path.
 - `the cache folder cannot be written: set REFACTOR_CACHE_DIR to a folder that you can write`

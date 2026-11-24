@@ -5,7 +5,7 @@
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
 Refactor lets an AI coding agent examine a program file without running it. It is one skill,
-`rea`, with two small helper scripts. The scripts read the file and print Evidence records:
+`rea`, with three small helper scripts. The scripts read the file and print Evidence records:
 JSON documents with a fixed shape and an `id` that is computed from their content. In its
 answer, the agent names the record that supports each claim.
 
@@ -57,6 +57,11 @@ Type `/rea`, the path of the file and your question:
 /rea ./build/hello Which functions read a configuration file?
 ```
 
+Before the work on each file, the agent asks: `Run a safety scan of <file> before I start?
+(recommended: yes)`. After yes it runs `skills/rea/scripts/safety-scan.mjs` and shows the
+verdict (`no-signs` or `warnings`) and the findings; after a warning it stops and asks you
+before it goes on. After no it skips the scan and says `not scanned`.
+
 The skill loads only when you type `/rea` (header field `disable-model-invocation: true`).
 At other times it uses no space in the context of the agent (the text that the agent keeps
 for the conversation).
@@ -72,6 +77,7 @@ The agent then:
 You can also run the scripts yourself. Each script has `--help`.
 
 ```
+node skills/rea/scripts/safety-scan.mjs ./build/hello
 node skills/rea/scripts/file-identity.mjs ./build/hello
 node skills/rea/scripts/ghidra-query.mjs check
 node skills/rea/scripts/ghidra-query.mjs functions ./build/hello --filter main --limit 20
@@ -115,6 +121,13 @@ Every field, the file types and the error codes: [docs/evidence-format.md](docs/
   home folder shows as `~`, your user name as `<user>` and the machine name as `<host>`.
   Other text stays, for example the folders of the file and of the cache. Read it before you
   share it.
+- The safety scan only reads the file, on your computer: it starts no program, opens no
+  network connection, writes no file, and sends nothing (not the file, not its digest) to an
+  online service. It looks for warning signs with fixed rules in this repository: a type that
+  does not fit the name ending, programs and scripts, packed or encrypted parts, risky strings
+  (web addresses, IPv4 addresses, names of functions that write into another process,
+  download-and-run commands, long base64 runs), hidden characters, and unsafe names or very
+  high compression ratios inside a ZIP archive. Details: skills/rea/references/safety.md.
 - Cache: the Ghidra project of each file goes to your cache folder, never beside the target.
   A project holds a copy of the program. Remove the folder to remove the projects, or use
   `--no-cache`. The cache folder is:
@@ -134,6 +147,11 @@ The rules in full: [skills/rea/references/safety.md](skills/rea/references/safet
 ## Known limits
 
 - The file type comes from the first 4096 bytes. A file can carry a misleading header.
+- The safety scan looks for warning signs only. It cannot prove that a file is safe, and it
+  is not a virus scanner. It does not decode compressed, encrypted or encoded content, and it
+  examines only the first 64 MiB for entropy, strings and hidden characters.
+- Many normal programs and documents hold web addresses (help pages, name spaces): a web
+  address alone is a fact, not a warning.
 - Decompiled code is a reconstruction. It is not the original source code.
 - Network and device paths (a path that starts with two slashes or backslashes) are refused
   with the error code `unsafe_path`. Not detected: a drive letter that is mapped to a network

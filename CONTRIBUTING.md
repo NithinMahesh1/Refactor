@@ -27,7 +27,7 @@ Ghidra and no Java: a stand-in program takes the place of Ghidra.
 |---|---|
 | `skills/rea/SKILL.md` | The skill text that the agent reads. |
 | `skills/rea/references/` | The reference files that the agent reads when a step needs them. |
-| `skills/rea/scripts/` | The two scripts `file-identity.mjs` and `ghidra-query.mjs`. |
+| `skills/rea/scripts/` | The three scripts `file-identity.mjs`, `ghidra-query.mjs` and `safety-scan.mjs`. |
 | `skills/rea/scripts/lib/` | The modules that the scripts share. |
 | `skills/rea/scripts/ghidra/` | The Ghidra script `RefactorQuery.java`. |
 | `tests/` | The tests (`*.test.mjs`). |

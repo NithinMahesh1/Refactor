@@ -8,7 +8,7 @@ argument-hint: <file> [question]
 # rea: examine a program file without running it
 
 This skill answers a question about one file: what kind of file it is, and what its code does.
-Two small scripts examine the file. Each run prints one JSON document: an Evidence record with
+Three small scripts examine the file. Each run prints one JSON document: an Evidence record with
 an `id`, or an error record. Each claim in your answer names the `id` of its record.
 
 User input (a file path and an optional question): $ARGUMENTS
@@ -29,6 +29,13 @@ In the commands below, `<skill>` is the folder of this skill: `${CLAUDE_SKILL_DI
 7. In each shell command, put each path and each value in single quotes. This is the form for a
    POSIX shell such as bash; for other shells, see the shell rules in safety.md.
 8. Show full paths only when the user asks for them (option `--show-path`).
+
+## Step 0: offer a safety scan (every file, before Step 1)
+
+Ask the user and wait: `Run a safety scan of <file base name> before I start? (recommended: yes)`
+- Yes: `node '<skill>/scripts/safety-scan.mjs' '<file>'`. Show `result.verdict` and each finding.
+  After `warnings`: show each warning, then stop and ask the user before Step 1.
+- No: skip the scan, and list `not scanned` in what was not examined.
 
 ## Step 1: identify the file
 

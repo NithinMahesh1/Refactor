@@ -12,6 +12,12 @@ This file lists the changes that a user sees, for each version. A change note in
 - `file-identity.mjs` gives the type, the size and the SHA-256 digest of a file, from one read
   of the file. The type comes from the first 4096 bytes: ELF, PE and Mach-O programs, and
   other common types such as ZIP, PDF and scripts.
+- `safety-scan.mjs` looks for warning signs in one file, with fixed rules, and prints the
+  verdict `no-signs` or `warnings` with its findings: a type that does not fit the name
+  ending, programs and scripts, packed or encrypted parts, risky strings, hidden characters,
+  and unsafe names or very high compression ratios in a ZIP archive. It only reads the file,
+  and it never says that a file is safe. The skill now asks the user whether to run this scan
+  before the work on a file, and stops and asks again after a warning.
 - `ghidra-query.mjs` asks Ghidra, without a window, for the functions, the strings or the
   decompiled code of one function. It gives small pages, filters and a time limit, and it
   keeps a Ghidra project for each file in a cache folder. It has not yet run on a real Ghidra.
