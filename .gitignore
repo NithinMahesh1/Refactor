@@ -2,6 +2,9 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+# Environment files hold local settings and keys: never commit them
+.env
+.env.*
 # Ghidra project files, if a user runs Ghidra inside this folder by mistake
 *.gpr
 *.rep/

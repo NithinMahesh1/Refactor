@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a new feature or a change.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste private files, private paths, keys or passwords.
+
+        Do not report a security problem here. Report it in private: open the tab "Security"
+        of this repository and select "Report a vulnerability" (see `SECURITY.md`).
+
+        Please open this issue before you start a large change or add a dependency.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What do you want to do that you cannot do now?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: How should it work? Name the script, the option or the output field.
+    validations:
+      required: true
+  - type: textarea
+    id: other-ways
+    attributes:
+      label: Other ways
+      description: Other ways to solve the problem that you thought about, if any.

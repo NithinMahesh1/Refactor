@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Read the README
+    url: https://github.com/NithinMahesh1/Refactor/blob/main/README.md
+    about: What the skill and its helper scripts do, what they need, and their known limits.
+  - name: See what is proven
+    url: https://github.com/NithinMahesh1/Refactor/blob/main/docs/status.md
+    about: What the tests prove now, and what is not proven yet.
+  - name: Report a security problem
+    url: https://github.com/NithinMahesh1/Refactor/security/advisories/new
+    about: Report a security problem in private. Do not open a public issue for it.
