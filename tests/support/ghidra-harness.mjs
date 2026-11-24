@@ -14,7 +14,7 @@ export const JAVA_NAME = process.platform === 'win32' ? 'java.exe' : 'java';
 
 // Variables that a test run must not take from the computer that runs the tests.
 const CLEARED = ['GHIDRA_INSTALL_DIR', 'REFACTOR_ENGINE_COMMAND', 'REFACTOR_CACHE_DIR',
-  'FAKE_GHIDRA_MODE', 'FAKE_GHIDRA_ARGS_LOG', 'JAVA_HOME'];
+  'FAKE_GHIDRA_MODE', 'FAKE_GHIDRA_ARGS_LOG', 'FAKE_GHIDRA_DELAY_MS', 'JAVA_HOME'];
 
 /**
  * Makes a temporary folder `tmp` that holds a 64-byte target file `sample.bin`, and an

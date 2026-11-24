@@ -8,32 +8,30 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildWindowsBatCommand, parseArgs } from './lib/args.mjs';
+import { parseArgs } from './lib/args.mjs';
 import { codedError, makeError, makeEvidence, TOOL_VERSION } from './lib/evidence.mjs';
+import {
+  analysisTimeoutSec, buildEngineArgs, chooseMode, engineCommand, readMarker, readResultFile,
+  startEngine,
+} from './lib/ghidra-engine.mjs';
+import { cacheRoot, checkReport, readGhidraVersion } from './lib/ghidra-setup.mjs';
 import { parseCursor, parseLimit } from './lib/limits.mjs';
-import { runProcess, windowsSystemProgram } from './lib/run.mjs';
+import { releaseLock, takeLock } from './lib/project-lock.mjs';
+import { localNames, scrubTail } from './lib/scrub.mjs';
 import { resolveTarget, sha256File } from './lib/target.mjs';
 
 export const COMMANDS = Object.freeze(['check', 'functions', 'strings', 'decompile']);
 export const SCRIPT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ghidra');
-export const QUERY_SCRIPT = 'RefactorQuery.java';
-export const MAX_RESULT_BYTES = 5 * 1024 * 1024;
-export const ENGINE_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_MAX_CHARS = 20000;
 export const MAX_MAX_CHARS = 200000;
 export const DEFAULT_TIMEOUT_SEC = 600;
 export const MAX_TIMEOUT_SEC = 86400;
-export const ERROR_TAIL_CHARS = 2000;
-// A cause is named only when a line of the engine output names the script: a message of the
-// Java compiler ("RefactorQuery.java:12: error: ...") or a stack frame
-// ("at RefactorQuery.run("). Single words do not count: the normal log of an import holds
-// "Compiler", "Decompiler" and "Exception Handlers".
-const SCRIPT_COMPILE_ERROR = /RefactorQuery\.java:\d+:\s*error\b/;
-const SCRIPT_STACK_FRAME = /\bat RefactorQuery\.[\w$<>]+\(/;
-const USAGE_REFACTOR_ENGINE_COMMAND = 'REFACTOR_ENGINE_COMMAND must be a JSON array of texts '
-  + 'that starts with an absolute program path';
-const ENGINE_NOT_FOUND_GHIDRA = 'Ghidra was not found: pass --ghidra <folder> or set '
-  + 'GHIDRA_INSTALL_DIR';
+// How much longer than its time limit a call can hold the lock of a cached project: the wait
+// for the output after a stop (STOP_WAIT_MS of lib/run.mjs) and the work on files before and
+// after the engine run.
+const LOCK_EXTRA_MS = 60000;
+const CACHE_NOT_WRITABLE = 'the cache folder cannot be written: set REFACTOR_CACHE_DIR to a '
+  + 'folder that you can write';
 
 // Error codes that this script prints. USAGE_CODES mean "change the command or the file" and
 // give exit code 2; ENGINE_CODES give exit code 3. Any other error becomes internal_error.
@@ -61,217 +59,9 @@ const HELP_TEXT = [
   '  --no-cache          use a new project folder and remove it at the end',
   '  --show-path         also print full paths (by default only base names)',
   '  --pretty            print the JSON on several lines',
-  'Exit codes: 0 success, 2 command or file error, 3 Ghidra error.',
+  'Exit codes: 0 success, 1 the answer could not be written to stdout,',
+  '  2 command or file error, 3 Ghidra error.',
 ].join('\n');
-
-/**
- * Returns the cache root folder (main makes it absolute with path.resolve).
- * - env.REFACTOR_CACHE_DIR when it is a non-empty string;
- * - win32: path.win32.join(env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local'),
- *   'refactor', 'cache');
- * - darwin: path.posix.join(home, 'Library', 'Caches', 'refactor');
- * - other: path.posix.join(env.XDG_CACHE_HOME || path.posix.join(home, '.cache'), 'refactor').
- * @param {NodeJS.ProcessEnv} env
- * @param {string} platform  a value of process.platform
- * @param {string} home  the user's home folder
- * @returns {string}
- */
-export function cacheRoot(env, platform, home) {
-  if (env.REFACTOR_CACHE_DIR && env.REFACTOR_CACHE_DIR.length > 0) {
-    return env.REFACTOR_CACHE_DIR;
-  }
-  if (platform === 'win32') {
-    return path.win32.join(
-      env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local'),
-      'refactor',
-      'cache'
-    );
-  }
-  if (platform === 'darwin') {
-    return path.posix.join(home, 'Library', 'Caches', 'refactor');
-  }
-  return path.posix.join(env.XDG_CACHE_HOME || path.posix.join(home, '.cache'), 'refactor');
-}
-
-/**
- * The file name of the Ghidra launcher: 'analyzeHeadless.bat' when platform is 'win32',
- * else 'analyzeHeadless'.
- * @param {string} platform  a value of process.platform
- * @returns {string}
- */
-export function launcherName(platform) {
-  return platform === 'win32' ? 'analyzeHeadless.bat' : 'analyzeHeadless';
-}
-
-/**
- * Builds the analyzeHeadless argument list (without the launcher itself).
- * mode 'import':  [projectDir, 'p', '-import', targetPath, ...tail]
- * mode 'process': [projectDir, 'p', '-process', targetName, '-noanalysis', '-readOnly',
- *   ...tail] (-readOnly: Ghidra never saves the project after a later query)
- * tail: ['-scriptPath', scriptDir, '-postScript', QUERY_SCRIPT, queryFile,
- *   '-analysisTimeoutPerFile', String(timeoutSec)]
- * Throws codedError('unsafe_path', 'the file name starts with "-", so Ghidra would read it as
- * an option: copy the file to a name that does not start with "-"') when targetName starts
- * with '-' (in both modes). Also throws unsafe_path when scriptDir holds ';' (Ghidra
- * reads it as a separator of folders). The messages never repeat the name or the folder.
- * @param {{mode: 'import' | 'process', projectDir: string, targetPath: string,
- *   targetName: string, scriptDir: string, queryFile: string, timeoutSec: number}} input
- * @returns {string[]}
- */
-export function buildEngineArgs({ mode, projectDir, targetPath, targetName, scriptDir,
-  queryFile, timeoutSec }) {
-  if (targetName.startsWith('-')) {
-    throw codedError(
-      'unsafe_path',
-      'the file name starts with "-", so Ghidra would read it as an option: ' +
-        'copy the file to a name that does not start with "-"'
-    );
-  }
-  if (scriptDir.includes(';')) {
-    throw codedError('unsafe_path', 'the skill folder path holds ";", which Ghidra reads as '
-      + 'a separator: move the skill to a folder without ";"');
-  }
-  const tail = ['-scriptPath', scriptDir, '-postScript', QUERY_SCRIPT, queryFile,
-    '-analysisTimeoutPerFile', String(timeoutSec)];
-  if (mode === 'import') {
-    return [projectDir, 'p', '-import', targetPath, ...tail];
-  } else {
-    return [projectDir, 'p', '-process', targetName, '-noanalysis', '-readOnly', ...tail];
-  }
-}
-
-/**
- * Makes engine output safe to show, then keeps its end.
- * 1. The replacements, in this order: names.home -> '~', names.home with every '\'
- *    changed to '/' -> '~', names.home with every '/' changed to '\' -> '~',
- *    names.user -> '<user>', names.host -> '<host>', and the part of names.host before
- *    its first '.' (only when the host holds a '.') -> '<host>'. Skip a value that is
- *    not a string or is shorter than 2 characters, and skip a value that is already in
- *    the list (case ignored).
- * 2. Sort them by the length of the value, longest first (a stable sort, so equal lengths
- *    keep the order of step 1). Replace each value in turn, case ignored. A home value is
- *    replaced wherever it is. A user or host value is replaced only where the character
- *    before it and the character after it (when there is one) is not one of [A-Za-z0-9].
- *    Build each pattern from the value with every character of .*+?^${}()|[]\ escaped.
- * 3. Return the last maxChars characters of the result (all of it when it is shorter).
- * @param {string} text
- * @param {{home?: string, user?: string, host?: string}} names
- * @param {number} [maxChars]
- * @returns {string}
- */
-export function scrubTail(text, names, maxChars = ERROR_TAIL_CHARS) {
-  const { home, homeShort, user, host } = names;
-  const replacements = [];
-
-  const addRepl = (v, type) => {
-    if (typeof v !== 'string' || v.length < 2) {
-      return;
-    }
-    if (replacements.some(r => r.v.toLowerCase() === v.toLowerCase())) {
-      return;
-    }
-    replacements.push({ v, type });
-  };
-
-  if (home) {
-    addRepl(home, 'home');
-    addRepl(home.replace(/\\/g, '/'), 'home');
-    addRepl(home.replace(/\//g, '\\'), 'home');
-  }
-  if (homeShort) {
-    addRepl(homeShort, 'home');
-    addRepl(homeShort.replace(/\\/g, '/'), 'home');
-  }
-  addRepl(user, 'user');
-  addRepl(host, 'host');
-  if (host && typeof host === 'string' && host.includes('.')) {
-    addRepl(host.split('.')[0], 'host');
-  }
-
-  replacements.sort((a, b) => b.v.length - a.v.length);
-
-  let result = text;
-  for (const { v, type } of replacements) {
-    const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (type === 'home') {
-      const re = new RegExp(escaped, 'gi');
-      result = result.replace(re, () => '~');
-    } else {
-      const pattern = '(?<![A-Za-z0-9])' + escaped + '(?![A-Za-z0-9])';
-      const re = new RegExp(pattern, 'gi');
-      const replacement = (type === 'user') ? '<user>' : '<host>';
-      result = result.replace(re, () => replacement);
-    }
-  }
-
-  return result.slice(-maxChars);
-}
-
-/**
- * Reads the Ghidra version from path.join(ghidraDir, 'Ghidra', 'application.properties'):
- * the value of the first line (lines split on /\r?\n/) that matches
- * /^application\.version\s*=\s*(.*)$/, trimmed. Returns null when ghidraDir is null, when
- * the file cannot be read, when no line matches, or when the value is empty.
- * @param {string | null} ghidraDir
- * @returns {string | null}
- */
-export function readGhidraVersion(ghidraDir) {
-  if (!ghidraDir) {
-    return null;
-  }
-  try {
-    const file = path.join(ghidraDir, 'Ghidra', 'application.properties');
-    const content = fs.readFileSync(file, 'utf8');
-    const lines = content.split(/\r?\n/);
-    for (const line of lines) {
-      const match = line.match(/^application\.version\s*=\s*(.*)$/);
-      if (match) {
-        const val = match[1].trim();
-        return val === '' ? null : val;
-      }
-    }
-    return null;
-  } catch (err) {
-    return null;
-  }
-}
-
-/**
- * Looks for a java program without starting it. The name is 'java.exe' when platform is
- * 'win32', else 'java'. A candidate counts only when it is a file
- * (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile() === true).
- * 1. When env.JAVA_HOME is a non-empty string: path.join(env.JAVA_HOME, 'bin', name); when it
- *    counts, return { found: true, source: 'JAVA_HOME', path: candidate }.
- * 2. Else each non-empty folder of (env.PATH ?? env.Path ?? '').split(path.delimiter), in
- *    order: path.join(folder, name); the first that counts gives
- *    { found: true, source: 'PATH', path: candidate }.
- * 3. Else { found: false, source: null, path: null }.
- * @param {NodeJS.ProcessEnv} env
- * @param {string} platform  a value of process.platform
- * @returns {{found: boolean, source: 'JAVA_HOME' | 'PATH' | null, path: string | null}}
- */
-export function findJava(env, platform) {
-  const name = platform === 'win32' ? 'java.exe' : 'java';
-  if (env.JAVA_HOME && env.JAVA_HOME.length > 0) {
-    const candidate = path.join(env.JAVA_HOME, 'bin', name);
-    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile() === true) {
-      return { found: true, source: 'JAVA_HOME', path: candidate };
-    }
-  }
-
-  const pathStr = env.PATH || env.Path || '';
-  const folders = pathStr.split(path.delimiter);
-  for (const folder of folders) {
-    if (folder.length > 0) {
-      const candidate = path.join(folder, name);
-      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile() === true) {
-        return { found: true, source: 'PATH', path: candidate };
-      }
-    }
-  }
-
-  return { found: false, source: null, path: null };
-}
 
 /**
  * Checks the options of functions, strings and decompile. Every failure throws
@@ -359,297 +149,6 @@ export function parseQueryOptions(command, options) {
 }
 
 /**
- * Chooses how analyzeHeadless opens the target. Returns 'process' when all of these hold:
- * marker is an object (not null, not an array); marker.sha256 === sha256;
- * marker.program_name is a non-empty string; and ghidraVersion is null or
- * marker.ghidra_version === ghidraVersion. Else returns 'import'.
- * @param {unknown} marker  the parsed imported.json of the project folder, or null
- * @param {string} sha256  the digest of the target
- * @param {string | null} ghidraVersion  the version of the Ghidra folder, when known
- * @returns {'import' | 'process'}
- */
-export function chooseMode(marker, sha256, ghidraVersion) {
-  if (marker && typeof marker === 'object' && !Array.isArray(marker)) {
-    if (marker.sha256 === sha256 &&
-        typeof marker.program_name === 'string' && marker.program_name.length > 0 &&
-        (ghidraVersion === null || marker.ghidra_version === ghidraVersion)) {
-      return 'process';
-    }
-  }
-  return 'import';
-}
-
-/**
- * The user's home folder, user name and machine name, for scrubTail. Never throws: each value
- * that cannot be read (os.homedir(), os.userInfo().username, os.hostname()) is ''.
- * @returns {{home: string, user: string, host: string}}
- */
-function localNames() {
-  let home = '';
-  try {
-    home = os.homedir() || '';
-  } catch {
-  }
-  let user = '';
-  try {
-    user = os.userInfo().username || '';
-  } catch {
-  }
-  let host = '';
-  try {
-    host = os.hostname() || '';
-  } catch {
-  }
-  let tmpGiven = '';
-  let tmpReal = '';
-  try {
-    tmpGiven = path.resolve(os.tmpdir());
-    tmpReal = fs.realpathSync.native(tmpGiven);
-  } catch {
-  }
-  return { home, homeShort: shortHome(home, tmpGiven, tmpReal), user, host };
-}
-
-/**
- * The short (8.3) spelling of the home folder on Windows, or '' when there is none to find.
- * tmpGiven is os.tmpdir() and tmpReal is its real path: when tmpReal is below home and
- * tmpGiven ends with the same folders, the start of tmpGiven is the other spelling of the
- * home folder (a folder name such as LONGNA~1 in place of the long name).
- * @param {string} home
- * @param {string} tmpGiven
- * @param {string} tmpReal
- * @returns {string}
- */
-export function shortHome(home, tmpGiven, tmpReal) {
-  if (typeof home !== 'string' || home.length < 2 ||
-      !tmpReal.toLowerCase().startsWith(home.toLowerCase())) {
-    return '';
-  }
-  const tail = tmpReal.slice(home.length);
-  if (!/^[\\/]/.test(tail) || tmpGiven.length <= tail.length ||
-      !tmpGiven.toLowerCase().endsWith(tail.toLowerCase())) {
-    return '';
-  }
-  return tmpGiven.slice(0, tmpGiven.length - tail.length);
-}
-
-/**
- * Runs `check`. Starts no process. Returns, with the keys in this order:
- * { schema: 'refactor.check/1', ghidra: { found, version }, java: { found, source }, ready }.
- * - ghidra.found: ghidraDir is not null and path.join(ghidraDir, 'support',
- *   launcherName(process.platform)) is a file. ghidra.version: readGhidraVersion(ghidraDir).
- * - java: found and source from findJava(env, process.platform).
- * - ready: ghidra.found && java.found.
- * - showPath: also ghidra.path = ghidraDir (only when ghidraDir is not null) and
- *   java.path = the path from findJava (only when found), each as the last key of its object.
- * @param {string | null} ghidraDir  an absolute folder, or null when none was given
- * @param {NodeJS.ProcessEnv} env
- * @param {boolean} showPath
- * @returns {object}
- */
-function checkReport(ghidraDir, env, showPath) {
-  const launcher = ghidraDir
-    ? path.join(ghidraDir, 'support', launcherName(process.platform))
-    : null;
-  const ghidraFound = ghidraDir !== null &&
-    fs.statSync(launcher, { throwIfNoEntry: false })?.isFile() === true;
-  const ghidraVersion = readGhidraVersion(ghidraDir);
-  const ghidra = { found: ghidraFound, version: ghidraVersion };
-  if (showPath && ghidraDir !== null) {
-    ghidra.path = ghidraDir;
-  }
-
-  const java = findJava(env, process.platform);
-  const javaObj = { found: java.found, source: java.source };
-  if (showPath && java.found) {
-    javaObj.path = java.path;
-  }
-
-  const ready = ghidra.found && java.found;
-
-  return {
-    schema: 'refactor.check/1',
-    ghidra,
-    java: javaObj,
-    ready,
-  };
-}
-
-/**
- * Finds the program that runs the engine.
- * - When env.REFACTOR_ENGINE_COMMAND is a non-empty string (TEST ONLY: the tests use it to
- *   start a stand-in program in place of Ghidra; it is not a user setting): JSON.parse it.
- *   It must be a non-empty array of strings whose first item is an absolute path
- *   (path.isAbsolute), else codedError('usage', 'REFACTOR_ENGINE_COMMAND must be a JSON array
- *   of texts that starts with an absolute program path'). Return
- *   { program: arr[0], prefix: arr.slice(1), useBat: false }.
- * - Else ghidraDir must not be null and the launcher path.join(ghidraDir, 'support',
- *   launcherName(platform)) must be a file, else codedError('engine_not_found', 'Ghidra was
- *   not found: pass --ghidra <folder> or set GHIDRA_INSTALL_DIR'). Return
- *   { program: <the launcher path>, prefix: [], useBat: platform === 'win32' }.
- * @param {NodeJS.ProcessEnv} env
- * @param {string | null} ghidraDir  an absolute folder, or null
- * @param {string} platform  a value of process.platform
- * @returns {{program: string, prefix: string[], useBat: boolean}}
- */
-function engineCommand(env, ghidraDir, platform) {
-  if (env.REFACTOR_ENGINE_COMMAND && env.REFACTOR_ENGINE_COMMAND.length > 0) {
-    let arr;
-    try {
-      arr = JSON.parse(env.REFACTOR_ENGINE_COMMAND);
-    } catch {
-      throw codedError('usage', USAGE_REFACTOR_ENGINE_COMMAND);
-    }
-    if (!Array.isArray(arr) || arr.length === 0
-      || !arr.every((item) => typeof item === 'string') || !path.isAbsolute(arr[0])) {
-      throw codedError('usage', USAGE_REFACTOR_ENGINE_COMMAND);
-    }
-    return { program: arr[0], prefix: arr.slice(1), useBat: false };
-  }
-
-  if (!ghidraDir) {
-    throw codedError('engine_not_found', ENGINE_NOT_FOUND_GHIDRA);
-  }
-  const launcher = path.join(ghidraDir, 'support', launcherName(platform));
-  if (fs.statSync(launcher, { throwIfNoEntry: false })?.isFile() !== true) {
-    throw codedError('engine_not_found', ENGINE_NOT_FOUND_GHIDRA);
-  }
-  return { program: launcher, prefix: [], useBat: platform === 'win32' };
-}
-
-/**
- * Starts the engine with the arguments [...engine.prefix, ...args] and waits for it.
- * - engine.useBat: runProcess(windowsSystemProgram('cmd.exe', env),
- *   buildWindowsBatCommand(engine.program, [...engine.prefix, ...args]),
- *   { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env,
- *   windowsVerbatimArguments: true }). Node.js cannot start a .bat file without cmd.exe, and
- *   cmd.exe is started by its full path only. An unsafe_path error from
- *   buildWindowsBatCommand is thrown as it is.
- * - Else: runProcess(engine.program, [...engine.prefix, ...args],
- *   { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env }).
- * - timeoutMs is timeoutSec * 1000.
- * - A rejection with code spawn_failed becomes codedError('engine_not_found',
- *   'Ghidra could not be started'). Any other rejection is thrown as it is.
- * - result.timedOut: throw codedError('engine_timeout',
- *   `Ghidra did not finish within ${timeoutSec} seconds`).
- * - result.exitCode !== 0: throw codedError('engine_failed',
- *   `Ghidra ended with exit code ${result.exitCode}`, { exit_code: result.exitCode,
- *   output: scrubTail(result.stdout + '\n' + result.stderr, names) }).
- * - Else return scrubTail(result.stdout + '\n' + result.stderr, names, ENGINE_MAX_OUTPUT_BYTES)
- *   (all of the engine's output, scrubbed; runQuery looks for messages in it).
- * @param {{program: string, prefix: string[], useBat: boolean}} engine
- * @param {string[]} args  from buildEngineArgs
- * @param {{timeoutSec: number, cwd: string, env: NodeJS.ProcessEnv,
- *   names: {home: string, user: string, host: string}}} options
- * @returns {Promise<string>}
- */
-async function startEngine(engine, args, { timeoutSec, cwd, env, names }) {
-  const timeoutMs = timeoutSec * 1000;
-  let result;
-  try {
-    if (engine.useBat) {
-      result = await runProcess(windowsSystemProgram('cmd.exe', env),
-        buildWindowsBatCommand(engine.program, [...engine.prefix, ...args]),
-        { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env,
-          windowsVerbatimArguments: true });
-    } else {
-      result = await runProcess(engine.program, [...engine.prefix, ...args],
-        { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env });
-    }
-  } catch (err) {
-    if (err.code === 'spawn_failed') {
-      throw codedError('engine_not_found', 'Ghidra could not be started');
-    }
-    throw err;
-  }
-
-  if (result.timedOut) {
-    throw codedError('engine_timeout', `Ghidra did not finish within ${timeoutSec} seconds`);
-  }
-
-  if (result.exitCode !== 0) {
-    throw codedError('engine_failed',
-      `Ghidra ended with exit code ${result.exitCode}`, { exit_code: result.exitCode,
-      output: scrubTail(result.stdout + '\n' + result.stderr, names) });
-  }
-
-  return scrubTail(result.stdout + '\n' + result.stderr, names, ENGINE_MAX_OUTPUT_BYTES);
-}
-
-/**
- * Reads the imported.json marker of a project folder. Returns the parsed value, or null when
- * the file is missing or is not JSON.
- * @param {string} projectDir
- * @returns {unknown}
- */
-function readMarker(projectDir) {
-  const markerFile = path.join(projectDir, 'imported.json');
-  if (!fs.existsSync(markerFile)) {
-    return null;
-  }
-  try {
-    const content = fs.readFileSync(markerFile, 'utf8');
-    return JSON.parse(content);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Reads and checks the result file that the Ghidra script wrote. Throws
- * codedError('bad_engine_output', 'Ghidra did not write a valid result file') when the file is
- * larger than MAX_RESULT_BYTES (check the size with fs.statSync before reading), is not JSON,
- * is not an object (null and arrays do not count), or has no boolean `ok`; and also when ok
- * is true and `result` is not an object (null and arrays do not count).
- * When the file is missing, the message names the cause found in engineOutput (the scrubbed
- * output of the engine): when /compil/i matches it, 'Ghidra did not write a result file: the
- * Ghidra script did not compile'; else when /Exception|Error:/ matches it, 'Ghidra did not
- * write a result file: the Ghidra script stopped with an exception'; else 'Ghidra did not
- * write a valid result file'. The code is always bad_engine_output and there are no details.
- * @param {string} outFile
- * @param {string} engineOutput
- * @returns {object}
- */
-function readResultFile(outFile, engineOutput) {
-  if (!fs.existsSync(outFile)) {
-    let message = 'Ghidra did not write a valid result file';
-    if (SCRIPT_COMPILE_ERROR.test(engineOutput)) {
-      message = 'Ghidra did not write a result file: the Ghidra script did not compile';
-    } else if (SCRIPT_STACK_FRAME.test(engineOutput)) {
-      message = 'Ghidra did not write a result file: the Ghidra script stopped with an exception';
-    }
-    throw codedError('bad_engine_output', message);
-  }
-
-  if (fs.statSync(outFile).size > MAX_RESULT_BYTES) {
-    throw codedError('bad_engine_output', 'Ghidra did not write a valid result file');
-  }
-
-  let file;
-  try {
-    file = JSON.parse(fs.readFileSync(outFile, 'utf8'));
-  } catch {
-    throw codedError('bad_engine_output', 'Ghidra did not write a valid result file');
-  }
-
-  if (file === null || typeof file !== 'object' || Array.isArray(file)) {
-    throw codedError('bad_engine_output', 'Ghidra did not write a valid result file');
-  }
-
-  if (file.ok === undefined || typeof file.ok !== 'boolean') {
-    throw codedError('bad_engine_output', 'Ghidra did not write a valid result file');
-  }
-
-  const result = file.result;
-  if (file.ok === true
-    && (result === null || typeof result !== 'object' || Array.isArray(result))) {
-    throw codedError('bad_engine_output', 'Ghidra did not write a valid result file');
-  }
-
-  return file;
-}
-
-/**
  * Builds the Evidence record (makeEvidence) for a result file with ok === true.
  * - subject: { name: target.name, sha256, size_bytes: target.size }, plus
  *   path: target.absPath only when showPath.
@@ -664,9 +163,15 @@ function readResultFile(outFile, engineOutput) {
  *   String(file.result.next_cursor); { examined: <text below>, not_examined: <list below>,
  *   truncated: next !== null, next_cursor: next }. examined: functions 'functions that
  *   Ghidra found in its analysis, in address order'; strings 'strings that Ghidra defined,
- *   in address order'. not_examined, in this order: for strings first 'strings inside
+ *   in address order'. not_examined, in this order: first, for functions 'imports that
+ *   Ghidra holds only as external locations are not listed', for strings 'strings inside
  *   structures and arrays are not listed'; then 'items after this page' when next !== null.
- * - coverage, decompile: { examined: 'one function, decompiled by Ghidra',
+ * - coverage, decompile with several candidates (file.result.candidates is an array):
+ *   { examined: 'function names only: several functions have the given name',
+ *   not_examined: ['the code of every candidate: no function was decompiled'],
+ *   truncated: file.result.candidates.length < Number(file.result.candidates_total),
+ *   next_cursor: null }.
+ * - coverage, decompile of one function: { examined: 'one function, decompiled by Ghidra',
  *   not_examined: ['all other functions'], truncated: file.result.truncated === true,
  *   next_cursor: null }.
  * - For every command, when analysisTimedOut is true: add 'the analysis timed out, so the
@@ -715,7 +220,9 @@ function buildRecord({ command, target, sha256, showPath, query, file, analysisT
       ? 'functions that Ghidra found in its analysis, in address order'
       : 'strings that Ghidra defined, in address order';
     const not_examined = [];
-    if (command === 'strings') {
+    if (command === 'functions') {
+      not_examined.push('imports that Ghidra holds only as external locations are not listed');
+    } else {
       not_examined.push('strings inside structures and arrays are not listed');
     }
     if (next !== null) {
@@ -796,38 +303,24 @@ function removeFolder(dir) {
  * 2. target = await resolveTarget(targetArg); sha256 = await sha256File(target.absPath).
  * 3. engine = engineCommand(env, ghidraDir, process.platform);
  *    ghidraVersion = readGhidraVersion(ghidraDir); names = localNames().
- * 4. Project folder. With options['no-cache']: projectDir = fs.mkdtempSync(path.join(
- *    path.resolve(os.tmpdir()), 'refactor-ghidra-')), marker = null, mode = 'import'.
- *    Else: projectDir = path.join(path.resolve(cacheRoot(env, process.platform,
- *    os.homedir())), 'ghidra', sha256.slice(0, 16)); marker = readMarker(projectDir);
+ * 4. With options['no-cache']: projectDir = fs.mkdtempSync(path.join(path.resolve(
+ *    os.tmpdir()), 'refactor-ghidra-')); return queryProject in mode 'import' with no
+ *    marker, and finally removeFolder(projectDir).
+ * 5. Else the project folder of the cache: ghidraRoot = path.join(path.resolve(cacheRoot(env,
+ *    process.platform, os.homedir())), 'ghidra'), made with fs.mkdirSync (recursive), and
+ *    projectDir = path.join(ghidraRoot, sha256.slice(0, 16)). Take the lock
+ *    projectDir + '.lock' with takeLock (waitMs: query.timeoutSec * 1000; holdMs:
+ *    query.timeoutSec * 1000 + LOCK_EXTRA_MS; message: 'another query for the same file did
+ *    not end within <query.timeoutSec> seconds'), so that a second call for the same file
+ *    waits until the first one has ended. An error of the mkdirSync or of takeLock, other
+ *    than the engine_timeout of the wait, gives codedError('usage', CACHE_NOT_WRITABLE).
+ *    While the lock is held (releaseLock in finally): marker = readMarker(projectDir);
  *    mode = chooseMode(marker, sha256, ghidraVersion); in mode 'import' first remove
- *    projectDir (fs.rmSync with recursive and force: it can only hold an earlier import that
- *    did not finish), then fs.mkdirSync(projectDir, { recursive: true }).
- * 5. queryDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'refactor-query-'));
- *    queryFile = path.join(queryDir, 'query.json'); outFile = path.join(queryDir,
- *    'result.json'). Write queryFile: JSON.stringify({ op: command, out: outFile, limit,
- *    cursor, filter, name, address, max_chars: maxChars }) (values from query). The filter,
- *    the name and the address reach the engine ONLY through this file.
- * 6. In try, with finally (always remove queryDir; with options['no-cache'] also remove
- *    projectDir; with removeFolder, so a folder that is still in use changes no answer):
- *    a. args = buildEngineArgs({ mode, projectDir, targetPath: target.absPath,
- *       targetName: mode === 'process' ? marker.program_name : target.name,
- *       scriptDir: SCRIPT_DIR, queryFile, timeoutSec: query.timeoutSec }).
- *    b. output = await startEngine(engine, args, { timeoutSec: query.timeoutSec,
- *       cwd: queryDir, env, names }). The engine starts in queryDir, a new empty folder.
- *    c. file = readResultFile(outFile, output).
- *    d. In mode 'import' without options['no-cache']: write path.join(projectDir,
- *       'imported.json') with JSON.stringify({ sha256, ghidra_version:
- *       String(file.ghidra_version ?? 'unknown'), program_name: target.name }). (A valid
- *       result file proves that the import worked, also when ok is false.)
- *    e. file.ok === false: engineCode = String(file.error?.code ?? 'unknown'); throw
- *       codedError(<code>, 'the Ghidra script reported an error', { engine_error: {
- *       code: engineCode, message: scrubTail(String(file.error?.message ?? ''), names,
- *       500) } }), where <code> is 'usage' for engineCode 'bad_query'; engineCode itself
- *       for 'function_not_found', 'bad_address' and 'decompile_failed'; else
- *       'engine_failed' (also for 'script_error').
- *    f. Return buildRecord({ command, target, sha256, showPath: options['show-path'] ===
- *       true, query, file, analysisTimedOut: output.includes('Analysis timed out') }).
+ *    projectDir (fs.rmSync with recursive and force: it holds no valid marker for this
+ *    Ghidra version, so it can hold an import that did not finish or whose analysis timed
+ *    out, a project whose marker a failed later run removed, or the project of another
+ *    Ghidra version), then fs.mkdirSync(projectDir, { recursive: true }); then return
+ *    queryProject.
  * @param {string} command  'functions', 'strings' or 'decompile'
  * @param {string} targetArg  the path that the user gave
  * @param {Record<string, string | boolean>} options  the options object from parseArgs
@@ -846,25 +339,91 @@ async function runQuery(command, targetArg, options, ghidraDir, env) {
   const engine = engineCommand(env, ghidraDir, process.platform);
   const ghidraVersion = readGhidraVersion(ghidraDir);
   const names = localNames();
-
-  let projectDir;
-  let marker = null;
-  let mode;
+  const job = { command, options, query, target, sha256, engine, env, names };
 
   if (options['no-cache']) {
-    projectDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'refactor-ghidra-'));
-    mode = 'import';
-  } else {
-    const root = path.resolve(cacheRoot(env, process.platform, os.homedir()));
-    projectDir = path.join(root, 'ghidra', sha256.slice(0, 16));
-    marker = readMarker(projectDir);
-    mode = chooseMode(marker, sha256, ghidraVersion);
+    const projectDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'refactor-ghidra-'));
+    try {
+      return await queryProject(job, { projectDir, mode: 'import', marker: null });
+    } finally {
+      removeFolder(projectDir);
+    }
+  }
+
+  const ghidraRoot = path.join(path.resolve(cacheRoot(env, process.platform, os.homedir())),
+    'ghidra');
+  const projectDir = path.join(ghidraRoot, sha256.slice(0, 16));
+  const lockFile = projectDir + '.lock';
+  let lock;
+  try {
+    fs.mkdirSync(ghidraRoot, { recursive: true });
+    lock = await takeLock(lockFile, {
+      waitMs: query.timeoutSec * 1000,
+      holdMs: query.timeoutSec * 1000 + LOCK_EXTRA_MS,
+      message: `another query for the same file did not end within ${query.timeoutSec} seconds`,
+    });
+  } catch (err) {
+    if (err.code === 'engine_timeout') {
+      throw err;
+    }
+    throw codedError('usage', CACHE_NOT_WRITABLE);
+  }
+  try {
+    const marker = readMarker(projectDir);
+    const mode = chooseMode(marker, sha256, ghidraVersion);
     if (mode === 'import') {
       fs.rmSync(projectDir, { recursive: true, force: true });
       fs.mkdirSync(projectDir, { recursive: true });
     }
+    return await queryProject(job, { projectDir, mode, marker });
+  } finally {
+    releaseLock(lockFile, lock);
   }
+}
 
+/**
+ * Runs the engine once for runQuery, on the project folder projectDir, and returns the
+ * Evidence record. Steps:
+ * 1. queryDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'refactor-query-'));
+ *    queryFile = path.join(queryDir, 'query.json'); outFile = path.join(queryDir,
+ *    'result.json'). Steps 2 to 7 run in try, with finally removeFolder(queryDir) (a folder
+ *    that is still in use changes no answer).
+ * 2. Write queryFile: JSON.stringify({ op: command, out: outFile, limit, cursor, filter, name,
+ *    address, max_chars: maxChars }) (values from query). The filter, the name and the
+ *    address reach the engine ONLY through this file.
+ * 3. args = buildEngineArgs({ mode, projectDir, targetPath: target.absPath,
+ *    targetName: mode === 'process' ? marker.program_name : target.name,
+ *    scriptDir: SCRIPT_DIR, queryFile, analysisSec: analysisTimeoutSec(query.timeoutSec) }).
+ * 4. output = await startEngine(engine, args, { timeoutSec: query.timeoutSec, cwd: queryDir,
+ *    env, names }) (the engine starts in queryDir, a new empty folder); then file =
+ *    readResultFile(outFile, output). In mode 'process', an error with the code
+ *    engine_failed or bad_engine_output from these two calls first removes
+ *    path.join(projectDir, 'imported.json') (the project did not open, or the script did not
+ *    run in it: the next call imports the file again); then the error is thrown.
+ * 5. analysisTimedOut = output.includes('Analysis timed out'). In mode 'import' without
+ *    options['no-cache'], and only when analysisTimedOut is false: write path.join(projectDir,
+ *    'imported.json') with JSON.stringify({ sha256, ghidra_version:
+ *    String(file.ghidra_version ?? 'unknown'), program_name: target.name }). (A valid result
+ *    file proves that the import worked, also when ok is false. After a timed-out analysis
+ *    the next call imports again, so that its answer also says what was not analysed.)
+ * 6. file.ok === false: engineCode = String(file.error?.code ?? 'unknown'); throw
+ *    codedError(<code>, 'the Ghidra script reported an error', { engine_error: {
+ *    code: engineCode, message: scrubTail(String(file.error?.message ?? ''), names,
+ *    500) } }), where <code> is 'usage' for engineCode 'bad_query'; engineCode itself
+ *    for 'function_not_found', 'bad_address' and 'decompile_failed'; else
+ *    'engine_failed' (also for 'script_error').
+ * 7. Return buildRecord({ command, target, sha256, showPath: options['show-path'] ===
+ *    true, query, file, analysisTimedOut }).
+ * @param {{command: string, options: Record<string, string | boolean>,
+ *   query: ReturnType<typeof parseQueryOptions>,
+ *   target: {absPath: string, name: string, size: number}, sha256: string,
+ *   engine: {program: string, prefix: string[], useBat: boolean}, env: NodeJS.ProcessEnv,
+ *   names: ReturnType<typeof localNames>}} job
+ * @param {{projectDir: string, mode: 'import' | 'process', marker: object | null}} project
+ * @returns {Promise<Readonly<object>>}
+ */
+async function queryProject(job, { projectDir, mode, marker }) {
+  const { command, options, query, target, sha256, engine, env, names } = job;
   const queryDir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'refactor-query-'));
   const queryFile = path.join(queryDir, 'query.json');
   const outFile = path.join(queryDir, 'result.json');
@@ -888,19 +447,33 @@ async function runQuery(command, targetArg, options, ghidraDir, env) {
       targetName: mode === 'process' ? marker.program_name : target.name,
       scriptDir: SCRIPT_DIR,
       queryFile,
-      timeoutSec: query.timeoutSec,
+      analysisSec: analysisTimeoutSec(query.timeoutSec),
     });
 
-    const output = await startEngine(engine, args, {
-      timeoutSec: query.timeoutSec,
-      cwd: queryDir,
-      env,
-      names,
-    });
+    let output;
+    let file;
+    try {
+      output = await startEngine(engine, args, {
+        timeoutSec: query.timeoutSec,
+        cwd: queryDir,
+        env,
+        names,
+      });
+      file = readResultFile(outFile, output);
+    } catch (err) {
+      if (mode === 'process' &&
+          (err.code === 'engine_failed' || err.code === 'bad_engine_output')) {
+        try {
+          fs.rmSync(path.join(projectDir, 'imported.json'), { force: true });
+        } catch {
+          // the next call reads the marker again and fails in the same way
+        }
+      }
+      throw err;
+    }
 
-    const file = readResultFile(outFile, output);
-
-    if (mode === 'import' && !options['no-cache']) {
+    const analysisTimedOut = output.includes('Analysis timed out');
+    if (mode === 'import' && !options['no-cache'] && !analysisTimedOut) {
       fs.writeFileSync(path.join(projectDir, 'imported.json'), JSON.stringify({
         sha256,
         ghidra_version: String(file.ghidra_version ?? 'unknown'),
@@ -933,16 +506,12 @@ async function runQuery(command, targetArg, options, ghidraDir, env) {
       showPath: options['show-path'] === true,
       query,
       file,
-      analysisTimedOut: output.includes('Analysis timed out'),
+      analysisTimedOut,
     });
   } finally {
     removeFolder(queryDir);
-    if (options['no-cache']) {
-      removeFolder(projectDir);
-    }
   }
 }
-
 
 /**
  * Turns an error into { exitCode, output }. When err.code is in USAGE_CODES or ENGINE_CODES:
@@ -1069,8 +638,14 @@ function isMainModule() {
 
 if (isMainModule()) {
   const { exitCode, output } = await main(process.argv.slice(2), process.env);
-  // A reader that closes stdout early (for example a pager) is not an error of this script.
-  process.stdout.on('error', () => {});
-  process.stdout.write(output + '\n');
   process.exitCode = exitCode;
+  // A reader that closes stdout early (error code EPIPE, for example `| head`) is not an error
+  // of this script: the exit code stays. Any other write error means that the answer was lost:
+  // exit code 1, and nothing is printed.
+  process.stdout.on('error', (err) => {
+    if (err.code !== 'EPIPE') {
+      process.exitCode = 1;
+    }
+  });
+  process.stdout.write(output + '\n');
 }

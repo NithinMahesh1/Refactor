@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from '../skills/rea/scripts/lib/run.mjs';
+import { shortHome } from '../skills/rea/scripts/lib/scrub.mjs';
 import {
   argAfter, FAKE, holdsPath, JAVA_NAME, makeBatGhidraFolder, makeGhidraFolder,
   readLog, run, setup
@@ -92,7 +93,8 @@ test('functions through the stand-in returns an Evidence record', async () => {
       { name: 'sample.bin', language: 'x86:LE:64:default', compiler: 'gcc' });
     assert.deepEqual(r.json.coverage, {
       examined: 'functions that Ghidra found in its analysis, in address order',
-      not_examined: [], truncated: false, next_cursor: null,
+      not_examined: ['imports that Ghidra holds only as external locations are not listed'],
+      truncated: false, next_cursor: null,
     });
     assert.equal(holdsPath(r.stdout, s.tmp), false);
     const log = readLog(s.log);
@@ -492,7 +494,9 @@ test('a page that is not the last one sets next_cursor', async () => {
     assert.equal(r.status, 0);
     assert.deepEqual(r.json.coverage, {
       examined: 'functions that Ghidra found in its analysis, in address order',
-      not_examined: ['items after this page'], truncated: true, next_cursor: '1',
+      not_examined: ['imports that Ghidra holds only as external locations are not listed',
+        'items after this page'],
+      truncated: true, next_cursor: '1',
     });
     assert.equal(r.json.result.total, 2);
   } finally {
@@ -550,7 +554,8 @@ test('an analysis that timed out is named in coverage', async () => {
     const r = await run(['functions', s.target], env);
     assert.equal(r.status, 0);
     assert.deepEqual(r.json.coverage.not_examined,
-      ['the analysis timed out, so the program is only partly analysed']);
+      ['imports that Ghidra holds only as external locations are not listed',
+        'the analysis timed out, so the program is only partly analysed']);
   } finally {
     s.cleanup();
   }
@@ -595,10 +600,9 @@ test('engine_failed hides every spelling of the home folder', async () => {
     assert.equal(r.json.error.code, 'engine_failed');
     assert.ok(r.json.error.details.output.includes('query.json'));
     const given = path.resolve(os.tmpdir());
-    const real = fs.realpathSync.native(given);
     const home = os.homedir();
-    if (real.toLowerCase().startsWith(home.toLowerCase()) && given !== real) {
-      const short = given.slice(0, given.length - (real.length - home.length));
+    const short = shortHome(home, given, fs.realpathSync.native(given));
+    if (short !== '' && short !== home) {
       assert.equal(holdsPath(r.stdout, short), false);
     }
     assert.equal(holdsPath(r.stdout, home), false);
@@ -653,7 +657,8 @@ test('the stand-in writes only keys and error codes that the Ghidra script write
     };
     const runs = [['ok', 'functions'], ['ok', 'strings'], ['ok', 'decompile'],
       ['page', 'functions'], ['candidates', 'decompile'], ['scripterror', 'functions'],
-      ['badquery', 'functions'], ['nofunction', 'decompile']];
+      ['badquery', 'functions'], ['nofunction', 'decompile'], ['badaddress', 'decompile'],
+      ['decompilefailed', 'decompile']];
     for (const [mode, op] of runs) {
       const dir = fs.mkdtempSync(path.join(s.tmp, 'q-'));
       const queryFile = path.join(dir, 'query.json');
@@ -672,7 +677,7 @@ test('the stand-in writes only keys and error codes that the Ghidra script write
         codes.add(file.error.code);
       }
     }
-    assert.equal(codes.size, 3);
+    assert.equal(codes.size, 5);
     for (const key of [...keys, ...codes]) {
       assert.ok(java.includes('"' + key + '"'), 'not a text literal in the Java file: ' + key);
     }

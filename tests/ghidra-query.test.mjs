@@ -3,10 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { parseQueryOptions } from '../skills/rea/scripts/ghidra-query.mjs';
 import {
-  buildEngineArgs, cacheRoot, chooseMode, findJava, launcherName, parseQueryOptions,
-  readGhidraVersion, scrubTail, shortHome,
-} from '../skills/rea/scripts/ghidra-query.mjs';
+  analysisTimeoutSec, buildEngineArgs, chooseMode,
+} from '../skills/rea/scripts/lib/ghidra-engine.mjs';
+import {
+  cacheRoot, findJava, isFile, launcherName, readGhidraVersion,
+} from '../skills/rea/scripts/lib/ghidra-setup.mjs';
+import { scrubTail, shortHome } from '../skills/rea/scripts/lib/scrub.mjs';
 
 const input = {
   projectDir: 'P',
@@ -14,7 +18,7 @@ const input = {
   targetName: 'a.bin',
   scriptDir: 'S',
   queryFile: 'Q',
-  timeoutSec: 5,
+  analysisSec: 5,
 };
 
 test('cacheRoot uses REFACTOR_CACHE_DIR when it is not empty', () => {
@@ -49,6 +53,14 @@ test('launcherName', () => {
   assert.equal(launcherName('win32'), 'analyzeHeadless.bat');
   assert.equal(launcherName('linux'), 'analyzeHeadless');
   assert.equal(launcherName('darwin'), 'analyzeHeadless');
+});
+
+test('analysisTimeoutSec gives three quarters of the time limit, at least 1 second', () => {
+  assert.equal(analysisTimeoutSec(600), 450);
+  assert.equal(analysisTimeoutSec(8), 6);
+  assert.equal(analysisTimeoutSec(86400), 64800);
+  assert.equal(analysisTimeoutSec(2), 1);
+  assert.equal(analysisTimeoutSec(1), 1);
 });
 
 test('buildEngineArgs in import mode', () => {
@@ -149,6 +161,15 @@ test('shortHome finds the short spelling of the home folder', () => {
   assert.equal(shortHome(home, real, real), home);
   assert.equal(shortHome(home, 'E:\\tmp', 'E:\\tmp'), '');
   assert.equal(shortHome('', real, real), '');
+  // The real path is below the home folder, but the given path ends with other folders.
+  assert.equal(shortHome(home, short + '\\Other\\Temp', real), '');
+  // The real path is not below the home folder, but it has a separator at the same place
+  // and ends with the same folders.
+  const other = 'E:\\' + 'x'.repeat(home.length - 3) + '\\AppData\\Temp';
+  assert.equal(shortHome(home, 'E:\\SHORT~1\\AppData\\Temp', other), '');
+  // The real path starts with the home folder, but no separator follows it there.
+  assert.equal(shortHome(home, 'D:\\homes\\LONG-F~2\\AppData\\Temp',
+    home + '2\\AppData\\Temp'), '');
   assert.equal(
     scrubTail('at ' + short + '\\AppData\\q and D:/homes/LONG-F~1/x', { home, homeShort: short }),
     'at ~\\AppData\\q and ~/x'
@@ -219,6 +240,41 @@ test('findJava searches PATH, then Path', () => {
     assert.deepEqual(findJava({ JAVA_HOME: path.join(dir, 'none'), PATH: list }, 'linux'),
       expected);
     assert.deepEqual(findJava({ Path: list }, 'linux'), expected);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isFile counts only a regular file and never throws', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
+  try {
+    const file = path.join(dir, 'f');
+    fs.writeFileSync(file, '');
+    assert.equal(isFile(file), true);
+    assert.equal(isFile(dir), false);
+    assert.equal(isFile(path.join(dir, 'missing')), false);
+    assert.equal(isFile(path.join(file, 'below')), false);
+    // A folder name that is longer than the system allows: stat throws ENAMETOOLONG on Linux
+    // and macOS.
+    assert.equal(isFile(path.join(dir, 'x'.repeat(300), 'java')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('findJava skips a JAVA_HOME and a PATH folder that cannot be checked', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
+  try {
+    const long = path.join(dir, 'x'.repeat(300));
+    const b = path.join(dir, 'b');
+    fs.mkdirSync(b);
+    fs.writeFileSync(path.join(b, 'java'), '');
+    assert.deepEqual(
+      findJava({ JAVA_HOME: long, PATH: [long, b].join(path.delimiter) }, 'linux'),
+      { found: true, source: 'PATH', path: path.join(b, 'java') }
+    );
+    assert.deepEqual(findJava({ JAVA_HOME: long, PATH: long }, 'linux'),
+      { found: false, source: null, path: null });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
