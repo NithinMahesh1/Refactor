@@ -1,18 +1,29 @@
 // Command-line parsing for the helper scripts, and the one place where a command line is
 // built from text (for Windows .bat launchers).
 
+import path from 'node:path';
 import { codedError } from './evidence.mjs';
+
+// An option name that a usage message may repeat: letters, digits, '_' and '-'. Any other text
+// (for example a path with a folder name) is never repeated.
+const OPTION_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 
 /**
  * Parses argv (without node and script) against a fixed option table.
  * - `spec.flags`: names of options without a value, for example ['show-path', 'pretty'].
  * - `spec.values`: names of options that take the next argument as value, for example ['limit'].
  * - `--name=value` is also accepted for value options.
- * - Anything that does not start with `--` is a positional argument. A lone `--` ends the
+ * - An argument that does not start with `-` is a positional argument. A lone `--` ends the
  *   options; all later arguments are positional.
+ * - An argument that starts with one dash (`-h`, `-`) is an unknown option, unless it is the
+ *   value of a value option (`--limit -1`) or comes after a lone `--`.
  * - An unknown option, a value option without a value, or a repeated option throws
  *   codedError('usage', message). A value option followed by an argument that starts with
  *   `--` has no value (`--limit --pretty` throws); `--name=--text` passes such a value.
+ * - A message repeats the name of an unknown option only when the name has letters, digits,
+ *   '_' and '-' only (`unknown option --bogus`, `unknown option -h`). Else it names the
+ *   position of the argument (1 for the first) and does not repeat its text. A message never
+ *   repeats a value.
  * Option names keep their dashes: result.options['show-path'] === true.
  * @param {string[]} argv
  * @param {{flags?: string[], values?: string[]}} spec
@@ -72,8 +83,10 @@ export function parseArgs(argv, spec) {
           options[name] = argv[i];
         }
       } else {
-        throw codedError('usage', `unknown option --${name}`);
+        throw unknownOptionError('--', name, i);
       }
+    } else if (arg.startsWith('-')) {
+      throw unknownOptionError('-', arg.slice(1), i);
     } else {
       positionals.push(arg);
     }
@@ -82,20 +95,63 @@ export function parseArgs(argv, spec) {
   return { positionals, options };
 }
 
-// Characters that cmd.exe treats in a special way, plus control characters.
-const UNSAFE_BAT_CHARS = /["%^&|<>!\u0000-\u001f\u007f]/;
+/**
+ * The usage error for an unknown option at position `index` of argv. It repeats the option
+ * only when its name matches OPTION_NAME; else it names the position (1 for the first
+ * argument) and does not repeat the text.
+ * @param {string} dashes  '--' or '-'
+ * @param {string} name  the text after the dashes (before '=' in the form --name=value)
+ * @param {number} index  the position in argv, from 0
+ * @returns {Error}
+ */
+function unknownOptionError(dashes, name, index) {
+  if (OPTION_NAME.test(name)) {
+    return codedError('usage', `unknown option ${dashes}${name}`);
+  }
+  return codedError('usage', `argument ${index + 1} is not a known option; to give a path `
+    + 'that starts with -, write ./ in front of it');
+}
+
+// Characters that cmd.exe reads in a special way.
+const CMD_SPECIAL_CHARS = /["%^&|<>!]/;
+
+// Any character outside printable ASCII (U+0020 to U+007E); control characters are outside.
+const NOT_PRINTABLE_ASCII = /[^\u0020-\u007e]/;
+
+// The examples in the advice for an argument (not for the batch file path).
+const ARGUMENT_EXAMPLES = '(for example: set REFACTOR_CACHE_DIR and TEMP, or copy the file)';
+
+// Two slashes or backslashes in any mix at the start: a network path (\\host\share\...,
+// //host/share/...) or a device path (\\?\..., \\.\...). On Windows the system connects to the
+// other computer to start a program from a share, and logs in there with the user's account.
+const NETWORK_OR_DEVICE_START = /^[\\/]{2}/;
+
+const NETWORK_PATH_MESSAGE =
+  'network and device paths are not allowed; install Ghidra on a local drive';
 
 /**
  * Builds the argument list for `cmd.exe` that runs a .bat file without a shell parse of user
  * text. Node.js refuses to start a .bat file directly when `shell` is false.
- * Refuses (throws codedError('unsafe_path', message)) any of batPath or args that holds
- * `"`, `%`, `^`, `&`, `|`, `<`, `>`, `!` or a control character. The message names the
- * position of the bad argument but does not repeat its text.
  * Returns ['/d', '/s', '/c', '"' + ['"' + batPath + '"', ...args.map(a => '"' + a + '"')]
  * .join(' ') + '"'].
- * Also refuses a value that ends with a backslash: the started program would read `\"` as a
- * quote character and merge the next arguments into it (so a drive root such as `D:\` is
- * refused too).
+ * Throws TypeError when batPath is not a string, args is not an array, or an argument is not
+ * a string (a mistake of the caller, not of the user).
+ * Refuses, with codedError('unsafe_path', message):
+ * 0. a batPath that starts with two slashes or backslashes in any mix (NETWORK_OR_DEVICE_START),
+ *    with the fixed message NETWORK_PATH_MESSAGE (it names no path). This rule comes right
+ *    after the check that batPath is a string, before any other check;
+ * 1. a batPath that is not absolute (path.win32.isAbsolute), so that cmd.exe never searches
+ *    the current folder or PATH for it;
+ * 2. a batPath or an argument that holds a character outside printable ASCII (U+0020 to
+ *    U+007E): a program that reads its command line in an old Windows code page gets some of
+ *    those characters as a quote or a backslash, and that list is different for each code page;
+ * 3. a batPath or an argument that holds `"`, `%`, `^`, `&`, `|`, `<`, `>` or `!`, which cmd.exe
+ *    reads in a special way;
+ * 4. a batPath or an argument that ends with a backslash: the started program would read `\"`
+ *    as a quote character and merge the next arguments into it (so a drive root such as `D:\`
+ *    is refused too).
+ * The message names the position (`the batch file path`, or `argument N` for args[N - 1]),
+ * the cause and the advice for that cause. It never repeats the text.
  * The caller runs cmd.exe by its full path, never by its bare name:
  * runProcess(windowsSystemProgram('cmd.exe'), result, { windowsVerbatimArguments: true })
  * (both from run.mjs).
@@ -104,42 +160,62 @@ const UNSAFE_BAT_CHARS = /["%^&|<>!\u0000-\u001f\u007f]/;
  * @returns {string[]}
  */
 export function buildWindowsBatCommand(batPath, args) {
-  if (isUnsafeBatText(batPath)) {
-    throw unsafeBatError(0);
+  if (typeof batPath !== 'string') {
+    throw new TypeError('batPath must be a string');
   }
-
-  const formattedArgs = [];
+  if (NETWORK_OR_DEVICE_START.test(batPath)) {
+    throw codedError('unsafe_path', NETWORK_PATH_MESSAGE);
+  }
+  if (!Array.isArray(args)) {
+    throw new TypeError('args must be an array');
+  }
+  if (!path.win32.isAbsolute(batPath)) {
+    throw unsafeBatError(0, 'it is not an absolute path, so cmd.exe would search for it',
+      'Give the full path.');
+  }
+  checkBatText(batPath, 0);
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (isUnsafeBatText(arg)) {
-      throw unsafeBatError(i + 1);
+    if (typeof args[i] !== 'string') {
+      throw new TypeError(`argument ${i + 1} must be a string`);
     }
-    formattedArgs.push(arg);
+    checkBatText(args[i], i + 1);
   }
 
-  const joined = ['"' + batPath + '"', ...formattedArgs.map((a) => '"' + a + '"')].join(' ');
+  const joined = ['"' + batPath + '"', ...args.map((a) => '"' + a + '"')].join(' ');
   return ['/d', '/s', '/c', '"' + joined + '"'];
 }
 
 /**
- * True when `text` is not a string, holds a character that cmd.exe interprets, or ends with
- * a backslash.
- * @param {unknown} text
- * @returns {boolean}
+ * Throws the unsafe_path error when rule 2, 3 or 4 of buildWindowsBatCommand refuses `text`.
+ * @param {string} text
+ * @param {number} index  0 for the batch file path, N for args[N - 1]
  */
-function isUnsafeBatText(text) {
-  return typeof text !== 'string' || UNSAFE_BAT_CHARS.test(text) || text.endsWith('\\');
+function checkBatText(text, index) {
+  const subject = index === 0 ? 'Use a batch file path' : 'Use paths';
+  const examples = index === 0 ? '.' : ' ' + ARGUMENT_EXAMPLES + '.';
+  if (NOT_PRINTABLE_ASCII.test(text)) {
+    throw unsafeBatError(index, 'it holds a character outside printable ASCII',
+      `${subject} with printable ASCII characters only${examples}`);
+  }
+  if (CMD_SPECIAL_CHARS.test(text)) {
+    throw unsafeBatError(index, 'it holds one of the characters " % ^ & | < > !, which '
+      + 'cmd.exe reads in a special way', `${subject} without them${examples}`);
+  }
+  if (text.endsWith('\\')) {
+    throw unsafeBatError(index, 'it ends with a backslash, so the started program would '
+      + 'merge it with the next argument', 'End the path with a name, not with a backslash.');
+  }
 }
 
 /**
- * The error for an unsafe value at position `index`. It never repeats the value.
- * @param {number} index
+ * The unsafe_path error for the value at position `index`. It never repeats the value.
+ * @param {number} index  0 for the batch file path, N for args[N - 1]
+ * @param {string} cause
+ * @param {string} advice
  * @returns {Error}
  */
-function unsafeBatError(index) {
-  return codedError('unsafe_path', `argument ${index} cannot be passed to the Windows launcher: `
-    + 'copy the file to a path without the characters " % ^ & | < > ! and without a '
-    + 'backslash at the end');
+function unsafeBatError(index, cause, advice) {
+  const where = index === 0 ? 'the batch file path' : `argument ${index}`;
+  return codedError('unsafe_path',
+    `${where} cannot be passed to the Windows launcher: ${cause}. ${advice}`);
 }
-
-export { UNSAFE_BAT_CHARS };
