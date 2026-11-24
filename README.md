@@ -154,15 +154,15 @@ The rules in full: [skills/rea/references/safety.md](skills/rea/references/safet
   address alone is a fact, not a warning.
 - Decompiled code is a reconstruction. It is not the original source code.
 - Network and device paths (a path that starts with two slashes or backslashes) are refused
-  with the error code `unsafe_path`. Not detected: a drive letter that is mapped to a network
+  with the error code `unsafe_path`. This holds for the program file, the Ghidra folder and
+  the cache folder. Not detected: a drive letter that is mapped to a network
   share, and a link or a junction (a Windows link to a folder) that points to one.
 - Windows: each path that goes to Ghidra must hold only printable ASCII characters: the
   letters A to Z and a to z, the digits, the space and the usual signs. It must also hold none
   of `"`, `%`, `^`, `&`, `|`, `<`, `>` and `!`. These paths are the program file, the Ghidra
   folder, the cache folder, the temporary folder and the skill folder. Otherwise the script
   stops with `unsafe_path`. Copy the file to a folder with a simple path, and set
-  `REFACTOR_CACHE_DIR` and `TEMP` to such folders. A Ghidra folder on a network share is
-  refused too: install Ghidra on a local drive.
+  `REFACTOR_CACHE_DIR` and `TEMP` to such folders.
 - A path that starts with one dash (`-`) counts as an option: write `./` in front of it.
   Ghidra cannot take a file name that starts with a dash: copy such a file to another name.
 - The `id` of a record depends on the file name (without its folder) as you typed it: on

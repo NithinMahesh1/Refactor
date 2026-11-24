@@ -23,8 +23,9 @@ This file lists the changes that a user sees, for each version. A change note in
   keeps a Ghidra project for each file in a cache folder. It has not yet run on a real Ghidra.
 - Each run of a script prints one JSON document. An Evidence record has an `id` that is
   computed from its content.
-- Privacy and safety: no script opens a network connection, runs the file or changes it. The
-  output shows only the base name of the file, unless you ask for the full path. Only the end
-  of the Ghidra output in an error record can hold other folder names.
+- Privacy and safety: no script opens a network connection, runs the file or changes it.
+  Network and device paths are refused for the program file, the Ghidra folder and the cache
+  folder. The output shows only the base name of the file, unless you ask for the full path.
+  Only the end of the Ghidra output in an error record can hold other folder names.
 - `tools/check-leaks.mjs`, for contributors: it checks the repository for private data before
   a commit.

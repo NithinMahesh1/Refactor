@@ -106,7 +106,7 @@ Exit code 3: a problem with Ghidra or inside the script.
 | `not_found` | 2 | No file at the path. Check the path with the user. |
 | `is_directory` | 2 | The path is a folder. Ask for the file. |
 | `unreadable` | 2 | The file cannot be read, is not a regular file, or changed while it was read. |
-| `unsafe_path` | 2 | A path that the script refuses: a network or device path, a file name that starts with `-`, or on Windows a path that the Ghidra launcher cannot take. `error.message` says what to do; `ghidra.md` gives the details. For a network path, ask the user to make the local copy. |
+| `unsafe_path` | 2 | A path that the script refuses: a network or device path, a file name that starts with `-`, or on Windows a path that the Ghidra launcher cannot take. `error.message` says what to do; `ghidra.md` gives the details. For a network path of the file, ask the user to make the local copy; for the Ghidra folder or the cache folder, tell the user what `error.message` says. |
 | `function_not_found` | 2 | No function has that name, or no function holds that address. List the functions first. |
 | `bad_address` | 2 | Ghidra cannot read the address text. |
 | `engine_not_found` | 3 | Ghidra was not found or could not start. Run `check`; ask the user for the Ghidra folder. |

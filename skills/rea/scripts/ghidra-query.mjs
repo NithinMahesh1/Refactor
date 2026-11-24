@@ -16,6 +16,7 @@ import {
 } from './lib/ghidra-engine.mjs';
 import { cacheRoot, checkReport, readGhidraVersion } from './lib/ghidra-setup.mjs';
 import { parseCursor, parseLimit } from './lib/limits.mjs';
+import { refuseNetworkPath } from './lib/local-path.mjs';
 import { releaseLock, takeLock } from './lib/project-lock.mjs';
 import { localNames, scrubTail } from './lib/scrub.mjs';
 import { resolveTarget, sha256File } from './lib/target.mjs';
@@ -299,7 +300,9 @@ function removeFolder(dir) {
  * Runs functions, strings or decompile and returns the Evidence record. Steps:
  * 1. query = parseQueryOptions(command, options). Then each of query.filter, query.name and
  *    query.address that is a string longer than 500 characters gives codedError('usage',
- *    '--filter, --name and --address hold at most 500 characters').
+ *    '--filter, --name and --address hold at most 500 characters'). Then, unless
+ *    options['no-cache'], refuseNetworkPath(cacheRoot(env, process.platform, os.homedir()),
+ *    'set REFACTOR_CACHE_DIR to a local folder'), before any file system call.
  * 2. target = await resolveTarget(targetArg); sha256 = await sha256File(target.absPath).
  * 3. engine = engineCommand(env, ghidraDir, process.platform);
  *    ghidraVersion = readGhidraVersion(ghidraDir); names = localNames().
@@ -332,6 +335,10 @@ async function runQuery(command, targetArg, options, ghidraDir, env) {
   const query = parseQueryOptions(command, options);
   if (query.filter?.length > 500 || query.name?.length > 500 || query.address?.length > 500) {
     throw codedError('usage', '--filter, --name and --address hold at most 500 characters');
+  }
+  if (!options['no-cache']) {
+    refuseNetworkPath(cacheRoot(env, process.platform, os.homedir()),
+      'set REFACTOR_CACHE_DIR to a local folder');
   }
 
   const target = await resolveTarget(targetArg);
@@ -558,7 +565,9 @@ function errorOutput(err, pretty) {
  * 4. command = positionals[0]; it must be in COMMANDS, else codedError('usage',
  *    'give one of: check, functions, strings, decompile').
  * 5. ghidraDir = options.ghidra, else env.GHIDRA_INSTALL_DIR; an empty text or a missing value
- *    gives null; a folder that is given is made absolute with path.resolve.
+ *    gives null; a folder that is given goes through refuseNetworkPath(ghidraDir, 'install
+ *    Ghidra on a local drive') before any file system call, and is then made absolute with
+ *    path.resolve.
  * 6. check: more than 2 positionals gives codedError('usage', 'too many arguments for check')
  *    (a second positional, a file path, is ignored). Return { exitCode: 0,
  *    output: JSON.stringify(checkReport(ghidraDir, env, options['show-path'] === true)) }
@@ -598,6 +607,7 @@ export async function main(argv, env) {
 
     let ghidraDir = options.ghidra || env.GHIDRA_INSTALL_DIR || null;
     if (typeof ghidraDir === 'string' && ghidraDir.length > 0) {
+      refuseNetworkPath(ghidraDir, 'install Ghidra on a local drive');
       ghidraDir = path.resolve(ghidraDir);
     }
 

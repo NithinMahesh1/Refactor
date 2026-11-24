@@ -6,23 +6,15 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { codedError } from './evidence.mjs';
-
-// Two slashes or backslashes in any mix at the start: a network path (\\host\share\file,
-// //host/share/file) or a device path (\\?\..., \\.\...). On Windows a network path makes the
-// system connect to another computer and log in there with the user's account.
-const NETWORK_OR_DEVICE_START = /^[\\/]{2}/;
-
-const UNSAFE_PATH_MESSAGE =
-  'network and device paths are not allowed; copy the file to a local folder';
+import { refuseNetworkPath } from './local-path.mjs';
 
 /**
  * Checks that `filePath` names a readable file.
  * Throws codedError with code `usage` (an empty path), `unsafe_path` (a network or device
  * path), `not_found`, `is_directory` or `unreadable`.
  * A path that starts with two slashes or backslashes in any mix is refused on every system
- * before any file system call, and so is a path whose absolute form starts that way (for
- * example a relative path while the current folder is on a network share). Not covered: a
- * drive letter that is mapped to a network share, and a link or junction that points to one.
+ * before any file system call, and so is a path whose absolute form starts that way
+ * (refuseNetworkPath in local-path.mjs, with the advice 'copy the file to a local folder').
  * No message repeats the path.
  * @param {string} filePath
  * @returns {Promise<{absPath: string, name: string, size: number}>}
@@ -31,13 +23,8 @@ export async function resolveTarget(filePath) {
   if (filePath === '') {
     throw codedError('usage', 'the file path is empty');
   }
-  if (NETWORK_OR_DEVICE_START.test(filePath)) {
-    throw codedError('unsafe_path', UNSAFE_PATH_MESSAGE);
-  }
+  refuseNetworkPath(filePath, 'copy the file to a local folder');
   const absPath = path.resolve(filePath);
-  if (NETWORK_OR_DEVICE_START.test(absPath)) {
-    throw codedError('unsafe_path', UNSAFE_PATH_MESSAGE);
-  }
   let info;
   try {
     info = await stat(absPath);

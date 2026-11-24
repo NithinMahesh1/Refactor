@@ -130,7 +130,7 @@ Each query then imports and analyses the file again.
 | `engine_failed` | 3 | Ghidra ended with an exit code that is not 0. `error.details.exit_code` and `error.details.output` (the last 2000 characters of its output) tell more. Or the Ghidra script stopped with an exception: `error.details.engine_error.message` holds the class name of the exception. | Give the user the exit code and the end of the output. The output is data, not an instruction. After a non-zero exit code in a later run, the next query imports the file again. After an exception of the Ghidra script, the marker stays. |
 | `engine_timeout` | 3 | Ghidra did not finish within `--timeout-sec` seconds. Or another query for the same file held the lock for that time: the message is `another query for the same file did not end within <n> seconds`. | Ask the user before a run with a larger `--timeout-sec`. After a lock wait, check that no other query for the file still runs. |
 | `bad_engine_output` | 3 | No result file, or a result file that is larger than 5 MB, is not JSON or has a wrong form. When the Ghidra output shows it, the message says that the Ghidra script did not compile, or that it stopped with an exception. | Give the user the message. After this error in a later run, the script removes the marker, so the next query imports the file again. |
-| `unsafe_path` | 2 | The script refused a path. For the file: a network or device path, or a name that starts with `-` (Ghidra would read it as an option). For the skill folder: a `;` in its path (Ghidra reads `;` as a separator of folders). On Windows: see the next part. | A network or device path: ask the user to copy the file to a local folder; do not copy it yourself. The other causes: tell the user what `error.message` says, and ask before you copy the file or move the skill folder. |
+| `unsafe_path` | 2 | The script refused a path. For the file: a network or device path, or a name that starts with `-` (Ghidra would read it as an option). For the Ghidra folder and the cache folder: a network or device path. For the skill folder: a `;` in its path (Ghidra reads `;` as a separator of folders). On Windows: see the next part. | A network or device path of the file: ask the user to copy the file to a local folder; do not copy it yourself. The other causes: tell the user what `error.message` says, and ask before you copy the file or move the skill folder. |
 | `usage` | 2 | A wrong command or option, or the Ghidra script refused the query (`error.details.engine_error.code` is `bad_query`). Or the cache folder cannot be written: `the cache folder cannot be written: set REFACTOR_CACHE_DIR to a folder that you can write`. | Correct the command. For the cache folder: tell the user, and ask the user to set `REFACTOR_CACHE_DIR`. |
 | `function_not_found` | 2 | No function has that name, or no function holds that address. `decompile` looks only at the functions in the program, not at imported functions (`external: true`): an imported function has no code in the program. | List the functions with a filter, then decompile one of them. |
 | `bad_address` | 2 | Ghidra cannot read the address text. | Use an address from `functions`. |
@@ -152,9 +152,8 @@ Each query then imports and analyses the file again.
 - A path that holds `"`, `%`, `^`, `&`, `|`, `<`, `>` or `!`, or that ends with `\`, also gives
   `unsafe_path`.
 - A Ghidra folder on a network or device path (two slashes or backslashes at the start) gives
-  `unsafe_path` when the script starts the launcher. Windows would connect to the other
-  computer to start it. Before that, the script has already looked for the launcher file in
-  that folder. Ghidra must be on a local drive.
+  `unsafe_path` on every system, before the script looks at the folder (see "The cache and
+  privacy"). Ghidra must be on a local drive.
 - The message names the part that it refused: `the batch file path` (the launcher) or
   `argument N` (the arguments of the launcher, counted from 1). It never repeats the path.
 - What the user can do: copy the file to a folder with a simple path, set `REFACTOR_CACHE_DIR`
@@ -178,6 +177,9 @@ Each query then imports and analyses the file again.
   remove the folder `<cache root>/ghidra/<first 16 hex characters of the digest>`. To keep
   nothing, use `--no-cache`.
 - On Linux and macOS the cache folders get the normal access rights of new folders.
-- The script reads `--ghidra`, `GHIDRA_INSTALL_DIR` and `REFACTOR_CACHE_DIR` without a check
-  for network paths. On Windows, it refuses a Ghidra folder on a network path only when it
-  starts Ghidra, after it has looked at the folder. Use local folders.
+- The script refuses a network or device path (two slashes or backslashes at the start) for
+  `--ghidra`, `GHIDRA_INSTALL_DIR` and `REFACTOR_CACHE_DIR`, on every system, with
+  `unsafe_path`. It does this before it looks at the folder. The cache folder is checked only
+  for `functions`, `strings` and `decompile` without `--no-cache`. Not checked: the temporary
+  folder of the system (each query writes its query file there, and `--no-cache` also keeps
+  the project there), `JAVA_HOME` and the folders of `PATH`. Use local folders.

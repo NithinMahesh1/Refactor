@@ -90,9 +90,10 @@ These rules apply to every step of the skill. `SKILL.md` gives them in short.
   copy the file to a local folder, then use the local path.
 - Not detected: a drive letter that is mapped to a network share, and a link or a junction (a
   Windows link to a folder) that points to one.
-- The script reads the Ghidra folder and the cache folder without a check for network paths.
-  On Windows, it refuses a Ghidra folder on a network path only when it starts Ghidra, after
-  it has looked at the folder. Use local folders only.
+- The script also refuses the Ghidra folder and the cache folder (not with `--no-cache`) when
+  their path is a network or device path, on every system, before it looks at the folder. Use
+  local folders only. Not checked: the temporary folder of the system, `JAVA_HOME` and the
+  folders of `PATH`.
 
 ## 10. When you are not sure
 

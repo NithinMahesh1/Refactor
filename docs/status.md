@@ -16,10 +16,10 @@ other two systems.
 | Option parser and Windows command line (`lib/args.mjs`) | The option rules. The quotes and the refused characters of the command line for the `.bat` launcher. On Windows, a stand-in `.bat` launcher that runs through `cmd.exe`. | The real launcher `analyzeHeadless.bat` of Ghidra. |
 | Process start (`lib/run.mjs`) | Exit codes, the time limit and the output limit. The stop of the whole process tree: at the time limit, when the script ends, and when the script gets a stop signal (SIGINT from Ctrl+C, or SIGTERM, a normal stop request). On each of the three systems; on Windows the tests send the signal from inside the script. | A real Ctrl+C on Windows. The cases in "Not covered" below. |
 | File type (`lib/magic.mjs`) | Each type of the table in [evidence-format.md](evidence-format.md), from bytes that the tests make, also headers that are cut short. | Real program files: the tests use made-up bytes only. |
-| Target checks (`lib/target.mjs`) | Empty path, network and device paths, missing file, folder, digest. | A real network share (the tests open no network connection). |
+| Target checks (`lib/target.mjs`, `lib/local-path.mjs`) | Empty path, network and device paths (two slashes or backslashes in any mix, also when only the absolute form starts that way; the message never repeats the path), missing file, folder, digest. | A real network share (the tests open no network connection). |
 | `file-identity.mjs` | Digest, size and type of real temporary files, no folder path without `--show-path`, the error codes, a file of 5 MB. | Nothing known. |
 | `safety-scan.mjs` (`lib/scan-*.mjs`) | The record and the verdict (`no-signs` or `warnings`, never safe), the error codes, no folder path without `--show-path`, and each rule (type, program, entropy, risky strings, hidden characters, ZIP entries) with a finding and an allowed case, from files that the tests make. | Real malware and real archives: the tests use made-up bytes only. |
-| `ghidra-query.mjs` | With a stand-in program in place of Ghidra: `check`; the arguments of the first and of later runs; the cache marker; `--no-cache`; the query file; the error codes; the time limit. The home folder, the user name and the machine name are hidden in the Ghidra output. | Every run with a real Ghidra. |
+| `ghidra-query.mjs` | With a stand-in program in place of Ghidra: `check`; the arguments of the first and of later runs; the cache marker; `--no-cache`; the query file; the error codes; the time limit; network and device paths for the Ghidra folder (also for `check`) and for the cache folder, refused before any file is looked at. The home folder, the user name and the machine name are hidden in the Ghidra output. | Every run with a real Ghidra. |
 | `scripts/ghidra/RefactorQuery.java` | Text checks of the file: the keys and error codes that the stand-in uses, `serializeNulls()`, no call that writes to the program, no process start, no network class. | It has not been compiled, and it has never run on a real Ghidra. |
 | `tools/check-leaks.mjs` | Each rule with a finding and an allowed case, the marker, private terms, binary and large files, staged content, history, exit codes. | Nothing known. |
 | Repository guards | No network module; no dependency; no script that npm starts by itself; one module for process starts; the same version in `package.json` and in the scripts. | Nothing known. |
@@ -101,9 +101,9 @@ The line numbers are those of `RefactorQuery.java` in version 0.1.0.
   strings or code of the program.
 - Network paths: a drive letter that is mapped to a network share is not detected. A link or
   a junction (a Windows link to a folder) that points to one is not detected either.
-- The script reads the Ghidra folder (`--ghidra`, `GHIDRA_INSTALL_DIR`) and the cache folder
-  (`REFACTOR_CACHE_DIR`) without a check for network paths. On Windows, it refuses a Ghidra
-  folder on a network path only when it starts Ghidra, after it has looked at the folder.
+- Not checked for network or device paths: the temporary folder of the system (each query
+  writes its query file there, and `--no-cache` also keeps the project there), `JAVA_HOME`
+  and the folders of `PATH`.
 - Queries for one file run one at a time (a lock file; not with `--no-cache`). A query that
   waits for another one can take about twice `--timeout-sec`. A lock from another sandbox or
   another system blocks the file until its time has passed (`--timeout-sec` plus 60 seconds

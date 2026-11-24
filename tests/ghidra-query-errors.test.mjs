@@ -3,7 +3,23 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { run, SCRIPT, setup } from './support/ghidra-harness.mjs';
+import { readLog, run, SCRIPT, setup } from './support/ghidra-harness.mjs';
+
+// The answers for a network or device path. The path itself is never in the answer.
+const GHIDRA_REFUSED = {
+  schema: 'refactor.error/1',
+  error: {
+    code: 'unsafe_path',
+    message: 'network and device paths are not allowed; install Ghidra on a local drive',
+  },
+};
+const CACHE_REFUSED = {
+  schema: 'refactor.error/1',
+  error: {
+    code: 'unsafe_path',
+    message: 'network and device paths are not allowed; set REFACTOR_CACHE_DIR to a local folder',
+  },
+};
 
 /**
  * Starts the script with `args` and `env`. `stdout` is 'pipe' for a pipe whose reading end
@@ -79,3 +95,60 @@ test('a folder that cannot be checked is not an internal error', async () => {
     s.cleanup();
   }
 });
+
+test('a network or device Ghidra folder gives unsafe_path before any other check', async () => {
+  const s = setup();
+  const missing = path.join(s.tmp, 'missing.bin');
+  try {
+    const r1 = await run(['check', '--ghidra', '//host/share/ghidra'], s.env);
+    assert.equal(r1.status, 2, 'check --ghidra');
+    assert.deepEqual(r1.json, GHIDRA_REFUSED, 'check --ghidra');
+    const r2 = await run(['check'], { ...s.env, GHIDRA_INSTALL_DIR: '\\\\host\\share\\ghidra' });
+    assert.equal(r2.status, 2, 'check');
+    assert.deepEqual(r2.json, GHIDRA_REFUSED, 'check');
+    const r3 = await run(['functions', missing, '--ghidra', '\\\\?\\C:\\ghidra'], s.env);
+    assert.equal(r3.status, 2, 'functions --ghidra');
+    assert.deepEqual(r3.json, GHIDRA_REFUSED, 'functions --ghidra');
+    const r4 = await run(['strings', s.target], { ...s.env, GHIDRA_INSTALL_DIR: '/\\host\\share' });
+    assert.equal(r4.status, 2, 'strings');
+    assert.deepEqual(r4.json, GHIDRA_REFUSED, 'strings');
+    assert.deepEqual(readLog(s.log), []);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a network REFACTOR_CACHE_DIR gives unsafe_path; check and --no-cache work', async () => {
+  for (const cacheDir of ['//host/share/cache', '\\\\host\\share\\cache']) {
+    const s = setup({ REFACTOR_CACHE_DIR: cacheDir });
+    try {
+      const r1 = await run(['functions', path.join(s.tmp, 'missing.bin')], s.env);
+      assert.equal(r1.status, 2, cacheDir);
+      assert.deepEqual(r1.json, CACHE_REFUSED, cacheDir);
+      const r2 = await run(['strings', s.target], s.env);
+      assert.equal(r2.status, 2, cacheDir);
+      assert.deepEqual(r2.json, CACHE_REFUSED, cacheDir);
+      assert.deepEqual(readLog(s.log), [], cacheDir);
+      const r3 = await run(['check'], s.env);
+      assert.equal(r3.status, 0, cacheDir);
+      const r4 = await run(['functions', s.target, '--no-cache'], s.env);
+      assert.equal(r4.status, 0, cacheDir);
+      assert.equal(readLog(s.log).length, 1, cacheDir);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('a network default cache folder (LOCALAPPDATA) gives unsafe_path on Windows',
+  { skip: process.platform !== 'win32' }, async () => {
+    const s = setup({ REFACTOR_CACHE_DIR: undefined, LOCALAPPDATA: '\\\\host\\share\\local' });
+    try {
+      const r = await run(['functions', s.target], s.env);
+      assert.equal(r.status, 2);
+      assert.deepEqual(r.json, CACHE_REFUSED);
+      assert.deepEqual(readLog(s.log), []);
+    } finally {
+      s.cleanup();
+    }
+  });

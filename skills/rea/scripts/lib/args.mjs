@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import { codedError } from './evidence.mjs';
+import { refuseNetworkPath } from './local-path.mjs';
 
 // An option name that a usage message may repeat: letters, digits, '_' and '-'. Any other text
 // (for example a path with a folder name) is never repeated.
@@ -121,14 +122,6 @@ const NOT_PRINTABLE_ASCII = /[^\u0020-\u007e]/;
 // The examples in the advice for an argument (not for the batch file path).
 const ARGUMENT_EXAMPLES = '(for example: set REFACTOR_CACHE_DIR and TEMP, or copy the file)';
 
-// Two slashes or backslashes in any mix at the start: a network path (\\host\share\...,
-// //host/share/...) or a device path (\\?\..., \\.\...). On Windows the system connects to the
-// other computer to start a program from a share, and logs in there with the user's account.
-const NETWORK_OR_DEVICE_START = /^[\\/]{2}/;
-
-const NETWORK_PATH_MESSAGE =
-  'network and device paths are not allowed; install Ghidra on a local drive';
-
 /**
  * Builds the argument list for `cmd.exe` that runs a .bat file without a shell parse of user
  * text. Node.js refuses to start a .bat file directly when `shell` is false.
@@ -137,8 +130,8 @@ const NETWORK_PATH_MESSAGE =
  * Throws TypeError when batPath is not a string, args is not an array, or an argument is not
  * a string (a mistake of the caller, not of the user).
  * Refuses, with codedError('unsafe_path', message):
- * 0. a batPath that starts with two slashes or backslashes in any mix (NETWORK_OR_DEVICE_START),
- *    with the fixed message NETWORK_PATH_MESSAGE (it names no path). This rule comes right
+ * 0. a network or device batPath (refuseNetworkPath in local-path.mjs, with the advice
+ *    'install Ghidra on a local drive'; the message names no path). This rule comes right
  *    after the check that batPath is a string, before any other check;
  * 1. a batPath that is not absolute (path.win32.isAbsolute), so that cmd.exe never searches
  *    the current folder or PATH for it;
@@ -163,9 +156,7 @@ export function buildWindowsBatCommand(batPath, args) {
   if (typeof batPath !== 'string') {
     throw new TypeError('batPath must be a string');
   }
-  if (NETWORK_OR_DEVICE_START.test(batPath)) {
-    throw codedError('unsafe_path', NETWORK_PATH_MESSAGE);
-  }
+  refuseNetworkPath(batPath, 'install Ghidra on a local drive');
   if (!Array.isArray(args)) {
     throw new TypeError('args must be an array');
   }

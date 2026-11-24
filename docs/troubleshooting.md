@@ -91,9 +91,15 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
   folder without ";"`
   - Cause: Ghidra reads `;` as a separator between folders.
   - Fix: install the skill in a folder whose path has no `;`.
-- Windows: `network and device paths are not allowed; install Ghidra on a local drive`
-  - Cause: the Ghidra folder is on a network or device path.
+- `network and device paths are not allowed; install Ghidra on a local drive`
+  - Cause: the Ghidra folder (`--ghidra` or `GHIDRA_INSTALL_DIR`) is on a network or device
+    path. This holds on every system and for every command, also `check`.
   - Fix: install Ghidra on a local drive, and give that folder.
+- `network and device paths are not allowed; set REFACTOR_CACHE_DIR to a local folder`
+  - Cause: the cache folder (`REFACTOR_CACHE_DIR`, else the default cache folder) is on a
+    network or device path. `functions`, `strings` and `decompile` check it, unless you use
+    `--no-cache`.
+  - Fix: set `REFACTOR_CACHE_DIR` to a folder on a local drive, or use `--no-cache`.
 - Windows: `the batch file path cannot be passed to the Windows launcher: ...` or
   `argument <n> cannot be passed to the Windows launcher: ...`
   - Cause: a path for the Ghidra launcher has one of these faults:
