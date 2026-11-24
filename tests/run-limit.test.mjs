@@ -22,6 +22,10 @@ function stopPid(pid) {
   }
 }
 
+test('The stop wait is 2000 ms', () => {
+  assert.strictEqual(STOP_WAIT_MS, 2000);
+});
+
 test('The wait ends when taskkill cannot start and a grandchild holds the pipes', {
   skip: process.platform !== 'win32',
   timeout: 20000,
@@ -60,17 +64,23 @@ test('A taskkill that starts but fails is followed by child.kill()', {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refactor-test-'));
   const savedRoot = process.env.SystemRoot;
   const savedWindir = process.env.windir;
+  const savedOptions = process.env.NODE_OPTIONS;
   try {
-    // A stand-in taskkill.exe: a copy of the Node.js program. It ends with exit code 1 for
-    // the taskkill arguments (it finds no script with the name /pid).
+    // A stand-in taskkill.exe: a copy of the Node.js program. A start file in NODE_OPTIONS
+    // ends it with exit code 1 before it reads its arguments. Without that file the copy
+    // would take its first argument /pid as a script, and run a file pid at the root of the
+    // current drive when one exists.
     fs.mkdirSync(path.join(dir, 'System32'));
     fs.copyFileSync(process.execPath, path.join(dir, 'System32', 'taskkill.exe'));
+    const exitFile = path.join(dir, 'exit1.cjs');
+    fs.writeFileSync(exitFile, 'process.exit(1);\n');
     const pending = runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'],
       { timeoutMs: LIMIT_MS });
     // windowsSystemProgram refuses this SystemRoot (no drive letter at its start) and takes
     // windir. Windows accepts it, so the stand-in can start (Node.js needs the real folder).
     process.env.SystemRoot = '\\\\?\\' + savedRoot;
     process.env.windir = dir;
+    process.env.NODE_OPTIONS = '--require "' + exitFile.split(path.sep).join('/') + '"';
     const r = await pending;
     assert.strictEqual(r.timedOut, true);
     assert.strictEqual(r.exitCode, null);
@@ -80,6 +90,11 @@ test('A taskkill that starts but fails is followed by child.kill()', {
   } finally {
     process.env.SystemRoot = savedRoot;
     process.env.windir = savedWindir;
+    if (savedOptions === undefined) {
+      delete process.env.NODE_OPTIONS;
+    } else {
+      process.env.NODE_OPTIONS = savedOptions;
+    }
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

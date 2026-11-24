@@ -90,6 +90,9 @@ test('capText never splits a surrogate pair', () => {
     { text: 'ab' + face, truncated: true, omitted_chars: 1 });
   assert.deepEqual(capText(face, 1), { text: '', truncated: true, omitted_chars: 2 });
   assert.deepEqual(capText('abc', 0), { text: '', truncated: true, omitted_chars: 3 });
+  // A high half that no low half follows is not a pair: the cut stays where it is.
+  assert.deepEqual(capText('a\ud83dbc', 2),
+    { text: 'a\ud83d', truncated: true, omitted_chars: 2 });
 });
 
 test('capText and page refuse a wrong type', () => {
@@ -97,6 +100,7 @@ test('capText and page refuse a wrong type', () => {
   assert.throws(() => page('abcdef'), { name: 'TypeError', message: 'items must be an array' });
   assert.throws(() => page({ length: 3 }), { name: 'TypeError' });
 });
+
 test('capText bad maxChars', () => {
   assert.throws(() => capText('abc', -1), { code: 'bad_limit' });
   assert.throws(() => capText('abc', 1.5), { code: 'bad_limit' });

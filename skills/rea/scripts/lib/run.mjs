@@ -7,7 +7,10 @@ import { codedError } from './evidence.mjs';
 export const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 600_000;
 export const STOP_WAIT_MS = 2000;
-export const MAX_OUTPUT_BYTES_LIMIT = 1024 * 1024 * 1024;
+// The most bytes that one output stream may keep. It stays below the longest text that
+// Node.js can make (268435440 characters in a 32-bit build, 536870888 in a 64-bit build), so
+// the output of a stream always fits in one text.
+export const MAX_OUTPUT_BYTES_LIMIT = 128 * 1024 * 1024;
 
 /**
  * Returns the path to a system program on Windows: `<root>\System32\<name>`.
@@ -83,7 +86,9 @@ function stopAllNow() {
 
 /**
  * Stops the trees of all running children; then the signal ends the script as it would
- * without this listener, unless the script has its own listener for that signal.
+ * without this listener, unless the script has its own listener for that signal. On Windows
+ * the script then ends with exit code 1: Node.js ends a Windows process that sends itself a
+ * signal with that code (without this listener, a Ctrl+C gives the status 0xC000013A).
  * @param {string} signal
  */
 function stopAllOnSignal(signal) {
@@ -171,16 +176,22 @@ function outputText(chunks, truncated) {
  *   follows. Elsewhere the child starts with `detached: true` (its own process group) and
  *   `process.kill(-pid, 'SIGKILL')` is sent. timedOut is then true.
  *   Must be a whole number from 1 to 2147483647.
- * - The wait always ends: when the output pipes are still open STOP_WAIT_MS after the child
+ * - The wait always ends: when an output pipe is still open STOP_WAIT_MS after the child
  *   ended, or after the stop at the time limit, both pipes are destroyed and the result comes
- *   with the output read so far. A child that ended before the time limit is never stopped.
+ *   with the output read so far. The end of the child during the stop wait after a stop at
+ *   the time limit does not start that wait again. A child that ended before the time limit
+ *   is never stopped. When the stop had no effect, the result has exitCode null and signal
+ *   null; the child is then released, so that it does not keep the script alive, and the
+ *   stop is tried again when the script ends.
  * - While the child runs, its tree is stopped in the same way (synchronous calls) when the
  *   script ends (`exit` event) or gets SIGINT or SIGTERM. After the signal the script ends
- *   as it would without the listener, unless it has its own listener for that signal.
+ *   as it would without the listener (on Windows with exit code 1), unless it has its own
+ *   listener for that signal.
  * - maxOutputBytes: each of stdout and stderr keeps only its first maxOutputBytes bytes;
  *   the matching ...Truncated flag is then true, and a character that the cut splits is
- *   left out. stdout and stderr are returned as UTF-8 text. A missing pipe gives ''.
- *   Must be a whole number from 0 to MAX_OUTPUT_BYTES_LIMIT (1 GiB).
+ *   left out. A pipe that is still open when the stop wait ends the wait is cut in the same
+ *   way. stdout and stderr are returned as UTF-8 text. A missing pipe gives ''.
+ *   Must be a whole number from 0 to MAX_OUTPUT_BYTES_LIMIT (128 MiB).
  * - cwd, env: passed to spawn. windowsVerbatimArguments: passed to spawn (used for cmd.exe).
  * - On Windows, `NoDefaultCurrentDirectoryInExePath` is set to '1' to avoid searching the
  *   current directory for executables.
@@ -278,6 +289,8 @@ export function runProcess(file, args, { timeoutMs = DEFAULT_TIMEOUT_MS,
             killChild();
           }
         });
+        // A taskkill that hangs must not keep the script alive.
+        taskkill.unref();
       } else {
         try {
           process.kill(-pid, 'SIGKILL');
@@ -315,7 +328,21 @@ export function runProcess(file, args, { timeoutMs = DEFAULT_TIMEOUT_MS,
 
     const finishLater = () => {
       clearTimeout(stopTimer);
-      stopTimer = setTimeout(() => finish(exitCode, exitSignal), STOP_WAIT_MS);
+      stopTimer = setTimeout(() => {
+        if (!exited) {
+          // The stop did not end the child. It must not keep the script alive after the
+          // result; the listener for the exit event of the script tries the stop again.
+          child.unref();
+        }
+        // A pipe that is still open loses the rest of its output: that output is cut.
+        if (child.stdout && !child.stdout.readableEnded) {
+          stdoutTruncated = true;
+        }
+        if (child.stderr && !child.stderr.readableEnded) {
+          stderrTruncated = true;
+        }
+        finish(exitCode, exitSignal);
+      }, STOP_WAIT_MS);
     };
 
     const timer = setTimeout(() => {
@@ -374,7 +401,11 @@ export function runProcess(file, args, { timeoutMs = DEFAULT_TIMEOUT_MS,
       exitSignal = signal;
       clearTimeout(timer);
       untrackChild(child);
-      finishLater();
+      if (!timedOut) {
+        // After a stop at the time limit the stop wait runs already. It is not started
+        // again, so the result comes at most STOP_WAIT_MS after the stop.
+        finishLater();
+      }
     });
 
     child.on('close', (code, signal) => {
