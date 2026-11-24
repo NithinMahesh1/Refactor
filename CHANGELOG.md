@@ -1,0 +1,24 @@
+# Changelog
+
+This file lists the changes that a user sees, for each version. A change note in
+[docs/changes/](docs/changes/README.md) explains a single change in more detail.
+
+## 0.1.0 (unreleased)
+
+### Features
+
+- The skill `rea`: an AI coding agent examines one program file without running it. In its
+  answer, each claim names the Evidence record that supports it.
+- `file-identity.mjs` gives the type, the size and the SHA-256 digest of a file, from one read
+  of the file. The type comes from the first 4096 bytes: ELF, PE and Mach-O programs, and
+  other common types such as ZIP, PDF and scripts.
+- `ghidra-query.mjs` asks Ghidra, without a window, for the functions, the strings or the
+  decompiled code of one function. It gives small pages, filters and a time limit, and it
+  keeps a Ghidra project for each file in a cache folder. It has not yet run on a real Ghidra.
+- Each run of a script prints one JSON document. An Evidence record has an `id` that is
+  computed from its content.
+- Privacy and safety: no script opens a network connection, runs the file or changes it. The
+  output shows only the base name of the file, unless you ask for the full path. Only the end
+  of the Ghidra output in an error record can hold other folder names.
+- `tools/check-leaks.mjs`, for contributors: it checks the repository for private data before
+  a commit.
