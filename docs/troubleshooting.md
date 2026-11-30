@@ -38,6 +38,7 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
   - Fix: give each option once. A value that starts with `--` needs the form
     `--<name>=<value>`.
 - `limit must be a whole number from 1 to 1000`, `cursor must be a text of digits`,
+  `cursor must be a whole number from 0 to 1000000000`,
   `max-chars must be a whole number from 1 to 200000`, `timeout-sec must be a whole number
   from 1 to 86400`, `address must be hex digits, for example 0x401000`,
   `--filter, --name and --address hold at most 500 characters`
@@ -48,7 +49,7 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
   - Cause: `decompile` got both or neither of them, or `functions` or `strings` got one.
   - Fix: give `--name` or `--address` with `decompile` only, and never both.
 - `the Ghidra script reported an error`, with `error.details.engine_error.code` `bad_query`
-  - Cause: the Ghidra script refused a value, for example a cursor over 1000000000.
+  - Cause: the Ghidra script refused a value of the query file.
   - Fix: correct the value that `error.details.engine_error.message` names.
 - `REFACTOR_ENGINE_COMMAND must be a JSON array of texts that starts with an absolute program
   path`
@@ -255,6 +256,7 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
 
 ## When nothing here helps
 
-Open an issue: <https://github.com/NithinMahesh1/Refactor/issues>. Give the command, the error
-record and your system. Remove paths with your user name and other private data first. For a
-security problem, use the private report form in [SECURITY.md](../SECURITY.md).
+Open an issue on the GitHub page of this project; [CONTRIBUTING.md](../CONTRIBUTING.md) has
+the link. Give the command, the error record and your system. Remove paths with your user name
+and other private data first. For a security problem, use the private report form in
+[SECURITY.md](../SECURITY.md).

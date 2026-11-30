@@ -27,6 +27,9 @@ export const DEFAULT_MAX_CHARS = 20000;
 export const MAX_MAX_CHARS = 200000;
 export const DEFAULT_TIMEOUT_SEC = 600;
 export const MAX_TIMEOUT_SEC = 86400;
+// The largest cursor that the Ghidra script RefactorQuery.java accepts (its MAX_CURSOR). A
+// larger --cursor gives usage here, before Ghidra starts.
+export const MAX_CURSOR = 1000000000;
 // How much longer than its time limit a call can hold the lock of a cached project: the wait
 // for the output after a stop (STOP_WAIT_MS of lib/run.mjs) and the work on files before and
 // after the engine run.
@@ -51,7 +54,7 @@ const HELP_TEXT = [
   'Options:',
   '  --ghidra <folder>   the Ghidra folder (else the variable GHIDRA_INSTALL_DIR)',
   '  --limit <n>         items on one page, 1 to 1000 (default 100)',
-  '  --cursor <c>        start at this item: the next_cursor value of the page before',
+  '  --cursor <c>        the next_cursor of the page before, 0 to 1000000000 (default 0)',
   '  --filter <text>     only names or texts that hold this text (case ignored)',
   '  --name <name>       decompile: the exact name of the function',
   '  --address <hex>     decompile: an address inside the function, for example 0x401000',
@@ -68,7 +71,9 @@ const HELP_TEXT = [
  * Checks the options of functions, strings and decompile. Every failure throws
  * codedError('usage', message).
  * - limit = parseLimit(options.limit); cursor = String(parseCursor(options.cursor)). Their
- *   errors (codes bad_limit and bad_cursor) become usage errors with the same message.
+ *   errors (codes bad_limit and bad_cursor) become usage errors with the same message. First,
+ *   a cursor of digits above MAX_CURSOR (also one with too many digits for parseCursor) gives
+ *   'cursor must be a whole number from 0 to 1000000000'.
  * - filter = options.filter, or null when not given.
  * - maxChars: DEFAULT_MAX_CHARS when options['max-chars'] is not given; else it must match
  *   /^[0-9]+$/ and be from 1 to MAX_MAX_CHARS; message
@@ -99,6 +104,10 @@ export function parseQueryOptions(command, options) {
     throw err;
   }
 
+  if (typeof options.cursor === 'string' && /^[0-9]+$/.test(options.cursor) &&
+      Number(options.cursor) > MAX_CURSOR) {
+    throw codedError('usage', 'cursor must be a whole number from 0 to 1000000000');
+  }
   try {
     cursor = String(parseCursor(options.cursor));
   } catch (err) {

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { parseQueryOptions } from '../skills/rea/scripts/ghidra-query.mjs';
+import { MAX_CURSOR, parseQueryOptions } from '../skills/rea/scripts/ghidra-query.mjs';
 import {
   analysisTimeoutSec, buildEngineArgs, chooseMode,
 } from '../skills/rea/scripts/lib/ghidra-engine.mjs';
@@ -357,6 +357,11 @@ test('parseQueryOptions refuses bad values', () => {
   const cases = [
     ['functions', { limit: '0' }, 'limit must be a whole number from 1 to 1000'],
     ['functions', { cursor: '-1' }, 'cursor must be a text of digits'],
+    ['functions', { cursor: '1000000001' }, 'cursor must be a whole number from 0 to 1000000000'],
+    ['strings', { cursor: '00001000000001' },
+      'cursor must be a whole number from 0 to 1000000000'],
+    ['functions', { cursor: '99999999999999999999' },
+      'cursor must be a whole number from 0 to 1000000000'],
     ['functions', { 'max-chars': '0' }, 'max-chars must be a whole number from 1 to 200000'],
     ['functions', { 'max-chars': '200001' }, 'max-chars must be a whole number from 1 to 200000'],
     ['functions', { 'max-chars': 'abc' }, 'max-chars must be a whole number from 1 to 200000'],
@@ -376,6 +381,18 @@ test('parseQueryOptions refuses bad values', () => {
   for (const [command, options, message] of cases) {
     assert.throws(() => parseQueryOptions(command, options), { code: 'usage', message });
   }
+});
+
+test('parseQueryOptions accepts a cursor up to MAX_CURSOR of the Ghidra script', () => {
+  const java = fs.readFileSync(
+    new URL('../skills/rea/scripts/ghidra/RefactorQuery.java', import.meta.url), 'utf8');
+  const match = /MAX_CURSOR = ([0-9]+)L;/.exec(java);
+  assert.ok(match, 'RefactorQuery.java has no MAX_CURSOR');
+  assert.equal(MAX_CURSOR, Number(match[1]));
+  assert.equal(MAX_CURSOR, 1000000000);
+  assert.equal(parseQueryOptions('functions', { cursor: '1000000000' }).cursor, '1000000000');
+  assert.equal(parseQueryOptions('strings', { cursor: '0001000000000' }).cursor, '1000000000');
+  assert.equal(parseQueryOptions('functions', { cursor: '999999999' }).cursor, '999999999');
 });
 
 test('chooseMode', () => {

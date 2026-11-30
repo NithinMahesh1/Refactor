@@ -110,14 +110,15 @@ test('the stand-in writes name_truncated where the Ghidra script writes it', asy
   }
 });
 
-test('a cursor that the Ghidra script refuses gives usage', async () => {
+test('a cursor over 1000000000 gives usage before the engine starts', async () => {
   const s = setup();
   try {
     const r = await run(['functions', s.target, '--cursor', '1000000001'], s.env);
     assert.equal(r.status, 2);
     assert.equal(r.json.error.code, 'usage');
-    assert.deepEqual(r.json.error.details.engine_error, { code: 'bad_query',
-      message: 'cursor must be text of digits for a number from 0 to 1000000000' });
+    assert.equal(r.json.error.message, 'cursor must be a whole number from 0 to 1000000000');
+    assert.equal(r.json.error.details, undefined);
+    assert.deepEqual(readLog(s.log), []);
     const r2 = await run(['functions', s.target, '--cursor', '1000000000'], s.env);
     assert.equal(r2.status, 0);
     assert.equal(r2.json.parameters.cursor, '1000000000');

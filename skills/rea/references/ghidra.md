@@ -53,7 +53,7 @@ node '<skill>/scripts/ghidra-query.mjs' <check|functions|strings|decompile> ['<f
 |---|---|---|---|
 | `--ghidra '<folder>'` | all commands | the Ghidra folder | `GHIDRA_INSTALL_DIR` |
 | `--limit <n>` | `functions`, `strings` | items on one page, 1 to 1000 | 100 |
-| `--cursor <c>` | `functions`, `strings` | the `next_cursor` value of the page before | `0` |
+| `--cursor <c>` | `functions`, `strings` | the `next_cursor` value of the page before, 0 to 1000000000 | 0 |
 | `--filter '<text>'` | `functions`, `strings` | only names or texts that hold this text, letter case ignored; at most 500 characters | none |
 | `--name '<name>'` | `decompile` | the name of the function, with or without its namespace; at most 500 characters | none |
 | `--address '<hex>'` | `decompile` | an address inside the function: 1 to 16 hex digits, `0x` optional | none |
@@ -66,7 +66,8 @@ node '<skill>/scripts/ghidra-query.mjs' <check|functions|strings|decompile> ['<f
 
 - `decompile` needs exactly one of `--name` and `--address`. `functions` and `strings` refuse
   both. `check` ignores all query options.
-- The Ghidra script accepts a cursor from 0 to 1000000000. A larger `--cursor` gives `usage`.
+- A `--cursor` over 1000000000, the largest cursor of the Ghidra script, gives `usage` before
+  Ghidra starts.
 - A value that starts with `--` needs the form with `=`: `--filter=--verbose`.
 - An unknown option, an option without its value, and an option given twice give `usage`.
 - A lone `--` ends the options: each later argument counts as the command or the path.

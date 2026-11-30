@@ -20,7 +20,8 @@ This file lists the changes that a user sees, for each version. A change note in
   before the work on a file, and stops and asks again after a warning.
 - `ghidra-query.mjs` asks Ghidra, without a window, for the functions, the strings or the
   decompiled code of one function. It gives small pages, filters and a time limit, and it
-  keeps a Ghidra project for each file in a cache folder. It has not yet run on a real Ghidra.
+  keeps a Ghidra project for each file in a cache folder. It refuses a wrong option value,
+  such as a `--cursor` over 1000000000, before Ghidra starts. It has not yet run on a real Ghidra.
 - Each run of a script prints one JSON document. An Evidence record has an `id` that is
   computed from its content.
 - Privacy and safety: no script opens a network connection, runs the file or changes it.
