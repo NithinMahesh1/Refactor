@@ -212,10 +212,32 @@ test('A value that is not text throws TypeError', () => {
     { name: 'TypeError', message: 'batPath must be a string' });
   assert.throws(() => buildWindowsBatCommand(BAT, 'a b'),
     { name: 'TypeError', message: 'args must be an array' });
+  assert.throws(() => buildWindowsBatCommand(BAT, [], 'a'),
+    { name: 'TypeError', message: 'labels must be an array' });
   assert.throws(() => buildWindowsBatCommand(BAT, ['a', 7]),
     { name: 'TypeError', message: 'argument 2 must be a string' });
   assert.throws(() => buildWindowsBatCommand(BAT, [null]),
     { name: 'TypeError', message: 'argument 1 must be a string' });
+});
+
+test('A label names the refused argument in place of its number', () => {
+  const labels = ['the project folder', 'the skill folder', '', null];
+  const rows = [
+    [['C:\\pr\u00f6j', 'b'], 'the project folder' + LAUNCHER + ASCII_CAUSE
+      + ' Use paths with printable ASCII characters only' + EXAMPLES],
+    [['a', 'C:\\s&k'], 'the skill folder' + LAUNCHER + CMD_CAUSE + ' Use paths without them'
+      + EXAMPLES],
+    [['a', 'b', 'C:\\dir\\'], 'argument 3' + LAUNCHER + BACKSLASH_CAUSE],
+    [['a', 'b', 'c', 'x|y'], 'argument 4' + LAUNCHER + CMD_CAUSE + ' Use paths without them'
+      + EXAMPLES],
+    [['a', 'b', 'c', 'd', 'C:\\e\\'], 'argument 5' + LAUNCHER + BACKSLASH_CAUSE],
+  ];
+  for (const [args, message] of rows) {
+    assert.throws(() => buildWindowsBatCommand(BAT, args, labels),
+      { code: 'unsafe_path', message });
+  }
+  assert.throws(() => buildWindowsBatCommand('run.bat', ['a'], ['the skill folder']),
+    { code: 'unsafe_path', message: /^the batch file path cannot be passed / });
 });
 
 test('An unknown option is repeated only when it looks like an option name', () => {

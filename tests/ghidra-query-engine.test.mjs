@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import {
   argAfter, FAKE, holdsPath, makeGhidraFolder, readLog, run, setup,
 } from './support/ghidra-harness.mjs';
+import {
+  buildEngineArgs, engineArgLabels, QUERY_SCRIPT, startEngine,
+} from '../skills/rea/scripts/lib/ghidra-engine.mjs';
 
 const JAVA_FILE = fileURLToPath(
   new URL('../skills/rea/scripts/ghidra/RefactorQuery.java', import.meta.url));
@@ -21,6 +24,41 @@ test('the engine gets the folder and the name of the Ghidra script', async () =>
     assert.equal(argAfter(entry.args, '-postScript'), path.basename(JAVA_FILE));
   } finally {
     s.cleanup();
+  }
+});
+
+const ENGINE_INPUT = {
+  projectDir: 'C:\\cache\\proj', targetPath: 'C:\\in\\a&b.exe', targetName: 'a&b.exe',
+  scriptDir: 'C:\\skill\\ghidra', queryFile: 'C:\\temp\\q.json', analysisSec: 60,
+};
+
+test('engineArgLabels names each path argument and gives null for a fixed text', () => {
+  const project = 'the project folder (in the cache folder, or in TEMP with --no-cache)';
+  const tail = [null, 'the skill folder', null, null, 'the query file (in TEMP)', null, null];
+  assert.deepEqual(engineArgLabels(buildEngineArgs({ ...ENGINE_INPUT, mode: 'import' })),
+    [project, null, null, 'the path of the file', ...tail]);
+  assert.deepEqual(engineArgLabels(buildEngineArgs({ ...ENGINE_INPUT, mode: 'process' })),
+    [project, null, null, 'the name of the file', null, null, ...tail]);
+  // A file name that equals a key of the label table is a value, not a key.
+  const named = { ...ENGINE_INPUT, targetName: QUERY_SCRIPT, mode: 'process' };
+  assert.deepEqual(engineArgLabels(buildEngineArgs(named)),
+    [project, null, null, 'the name of the file', null, null, ...tail]);
+});
+
+test('the Windows launcher message names the refused path and never shows it', async () => {
+  const args = buildEngineArgs({ ...ENGINE_INPUT, mode: 'import' });
+  const names = { home: 'C:\\h', homeShort: 'C:\\h', user: 'u', host: 'h' };
+  for (const prefix of [[], ['C:\\x']]) {
+    const engine = { program: 'C:\\ghidra\\support\\analyzeHeadless.bat', prefix, useBat: true };
+    await assert.rejects(
+      startEngine(engine, args, { timeoutSec: 60, cwd: 'C:\\', env: {}, names }),
+      (err) => {
+        assert.equal(err.code, 'unsafe_path');
+        assert.match(err.message,
+          /^the path of the file cannot be passed to the Windows launcher: /);
+        assert.ok(!err.message.includes('a&b'));
+        return true;
+      });
   }
 });
 

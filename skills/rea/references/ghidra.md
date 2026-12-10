@@ -155,8 +155,11 @@ Each query then imports and analyses the file again.
 - A Ghidra folder on a network or device path (two slashes or backslashes at the start) gives
   `unsafe_path` on every system, before the script looks at the folder (see "The cache and
   privacy"). Ghidra must be on a local drive.
-- The message names the part that it refused: `the batch file path` (the launcher) or
-  `argument N` (the arguments of the launcher, counted from 1). It never repeats the path.
+- The message names the part that it refused: `the batch file path` (the launcher),
+  `the project folder (in the cache folder, or in TEMP with --no-cache)`,
+  `the path of the file`, `the name of the file`, `the skill folder`, or
+  `the query file (in TEMP)`. Any other argument of the launcher is `argument N` (counted
+  from 1). It never repeats the path.
 - What the user can do: copy the file to a folder with a simple path, set `REFACTOR_CACHE_DIR`
   and `TEMP` to such folders, and install the skill in such a folder. Ask the user to do it.
 

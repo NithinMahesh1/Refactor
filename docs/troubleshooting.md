@@ -101,8 +101,10 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
     network or device path. `functions`, `strings` and `decompile` check it, unless you use
     `--no-cache`.
   - Fix: set `REFACTOR_CACHE_DIR` to a folder on a local drive, or use `--no-cache`.
-- Windows: `the batch file path cannot be passed to the Windows launcher: ...` or
-  `argument <n> cannot be passed to the Windows launcher: ...`
+- Windows: `<part> cannot be passed to the Windows launcher: ...`, where `<part>` is one of
+  `the batch file path`, `the path of the file`, `the name of the file`, `the skill folder`,
+  `the query file (in TEMP)`,
+  `the project folder (in the cache folder, or in TEMP with --no-cache)` or `argument <n>`
   - Cause: a path for the Ghidra launcher has one of these faults:
     - it is not a full path;
     - it holds a character outside printable ASCII;

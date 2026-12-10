@@ -127,8 +127,8 @@ const ARGUMENT_EXAMPLES = '(for example: set REFACTOR_CACHE_DIR and TEMP, or cop
  * text. Node.js refuses to start a .bat file directly when `shell` is false.
  * Returns ['/d', '/s', '/c', '"' + ['"' + batPath + '"', ...args.map(a => '"' + a + '"')]
  * .join(' ') + '"'].
- * Throws TypeError when batPath is not a string, args is not an array, or an argument is not
- * a string (a mistake of the caller, not of the user).
+ * Throws TypeError when batPath is not a string, args or labels is not an array, or an
+ * argument is not a string (a mistake of the caller, not of the user).
  * Refuses, with codedError('unsafe_path', message):
  * 0. a network or device batPath (refuseNetworkPath in local-path.mjs, with the advice
  *    'install Ghidra on a local drive'; the message names no path). This rule comes right
@@ -143,22 +143,27 @@ const ARGUMENT_EXAMPLES = '(for example: set REFACTOR_CACHE_DIR and TEMP, or cop
  * 4. a batPath or an argument that ends with a backslash: the started program would read `\"`
  *    as a quote character and merge the next arguments into it (so a drive root such as `D:\`
  *    is refused too).
- * The message names the position (`the batch file path`, or `argument N` for args[N - 1]),
- * the cause and the advice for that cause. It never repeats the text.
+ * The message names the position (`the batch file path`; for args[N - 1] the text
+ * labels[N - 1] when it is a non-empty string, else `argument N`), the cause and the advice
+ * for that cause. It never repeats the text.
  * The caller runs cmd.exe by its full path, never by its bare name:
  * runProcess(windowsSystemProgram('cmd.exe'), result, { windowsVerbatimArguments: true })
  * (both from run.mjs).
  * @param {string} batPath
  * @param {string[]} args
+ * @param {(string | null)[]} [labels]  names of the arguments for a message, never values
  * @returns {string[]}
  */
-export function buildWindowsBatCommand(batPath, args) {
+export function buildWindowsBatCommand(batPath, args, labels = []) {
   if (typeof batPath !== 'string') {
     throw new TypeError('batPath must be a string');
   }
   refuseNetworkPath(batPath, 'install Ghidra on a local drive');
   if (!Array.isArray(args)) {
     throw new TypeError('args must be an array');
+  }
+  if (!Array.isArray(labels)) {
+    throw new TypeError('labels must be an array');
   }
   if (!path.win32.isAbsolute(batPath)) {
     throw unsafeBatError(0, 'it is not an absolute path, so cmd.exe would search for it',
@@ -169,7 +174,7 @@ export function buildWindowsBatCommand(batPath, args) {
     if (typeof args[i] !== 'string') {
       throw new TypeError(`argument ${i + 1} must be a string`);
     }
-    checkBatText(args[i], i + 1);
+    checkBatText(args[i], i + 1, labels[i]);
   }
 
   const joined = ['"' + batPath + '"', ...args.map((a) => '"' + a + '"')].join(' ');
@@ -180,21 +185,23 @@ export function buildWindowsBatCommand(batPath, args) {
  * Throws the unsafe_path error when rule 2, 3 or 4 of buildWindowsBatCommand refuses `text`.
  * @param {string} text
  * @param {number} index  0 for the batch file path, N for args[N - 1]
+ * @param {string | null} [label]  the name of args[N - 1] for the message
  */
-function checkBatText(text, index) {
+function checkBatText(text, index, label) {
   const subject = index === 0 ? 'Use a batch file path' : 'Use paths';
   const examples = index === 0 ? '.' : ' ' + ARGUMENT_EXAMPLES + '.';
   if (NOT_PRINTABLE_ASCII.test(text)) {
     throw unsafeBatError(index, 'it holds a character outside printable ASCII',
-      `${subject} with printable ASCII characters only${examples}`);
+      `${subject} with printable ASCII characters only${examples}`, label);
   }
   if (CMD_SPECIAL_CHARS.test(text)) {
     throw unsafeBatError(index, 'it holds one of the characters " % ^ & | < > !, which '
-      + 'cmd.exe reads in a special way', `${subject} without them${examples}`);
+      + 'cmd.exe reads in a special way', `${subject} without them${examples}`, label);
   }
   if (text.endsWith('\\')) {
     throw unsafeBatError(index, 'it ends with a backslash, so the started program would '
-      + 'merge it with the next argument', 'End the path with a name, not with a backslash.');
+      + 'merge it with the next argument', 'End the path with a name, not with a backslash.',
+      label);
   }
 }
 
@@ -203,10 +210,13 @@ function checkBatText(text, index) {
  * @param {number} index  0 for the batch file path, N for args[N - 1]
  * @param {string} cause
  * @param {string} advice
+ * @param {string | null} [label]  names args[N - 1] in place of `argument N` when it is a
+ *   non-empty string
  * @returns {Error}
  */
-function unsafeBatError(index, cause, advice) {
-  const where = index === 0 ? 'the batch file path' : `argument ${index}`;
+function unsafeBatError(index, cause, advice, label) {
+  const named = typeof label === 'string' && label !== '' ? label : `argument ${index}`;
+  const where = index === 0 ? 'the batch file path' : named;
   return codedError('unsafe_path',
     `${where} cannot be passed to the Windows launcher: ${cause}. ${advice}`);
 }

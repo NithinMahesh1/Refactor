@@ -72,6 +72,34 @@ export function buildEngineArgs({ mode, projectDir, targetPath, targetName, scri
   }
 }
 
+// The label of an argument of buildEngineArgs, by the argument before it. A message names a
+// refused argument by its label and never shows its value.
+const LABEL_AFTER = new Map([
+  ['-import', 'the path of the file'],
+  ['-process', 'the name of the file'],
+  ['-scriptPath', 'the skill folder'],
+  [QUERY_SCRIPT, 'the query file (in TEMP)'],
+]);
+
+/**
+ * Names the arguments of buildEngineArgs for a message of buildWindowsBatCommand, so that the
+ * user learns which path to change. args[0] gets 'the project folder (in the cache folder, or
+ * in TEMP with --no-cache)'; an argument after '-import', '-process', '-scriptPath' or
+ * QUERY_SCRIPT gets the label of LABEL_AFTER, but only when the argument before it has no
+ * label (a path value is never read as a key); any other argument (a fixed text) gets null.
+ * @param {string[]} args  from buildEngineArgs
+ * @returns {(string | null)[]}
+ */
+export function engineArgLabels(args) {
+  return args.reduce((labels, _arg, i) => {
+    if (i === 0) {
+      return ['the project folder (in the cache folder, or in TEMP with --no-cache)'];
+    }
+    const after = labels[i - 1] === null ? (LABEL_AFTER.get(args[i - 1]) ?? null) : null;
+    return [...labels, after];
+  }, []);
+}
+
 /**
  * Chooses how analyzeHeadless opens the target. Returns 'process' when all of these hold:
  * marker is an object (not null, not an array); marker.sha256 === sha256;
@@ -138,11 +166,12 @@ export function engineCommand(env, ghidraDir, platform) {
 /**
  * Starts the engine with the arguments [...engine.prefix, ...args] and waits for it.
  * - engine.useBat: runProcess(windowsSystemProgram('cmd.exe', env),
- *   buildWindowsBatCommand(engine.program, [...engine.prefix, ...args]),
+ *   buildWindowsBatCommand(engine.program, [...engine.prefix, ...args],
+ *   [...engine.prefix.map(() => null), ...engineArgLabels(args)]),
  *   { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env,
  *   windowsVerbatimArguments: true }). Node.js cannot start a .bat file without cmd.exe, and
- *   cmd.exe is started by its full path only. An unsafe_path error from
- *   buildWindowsBatCommand is thrown as it is.
+ *   cmd.exe is started by its full path only. The labels name a refused argument in the
+ *   unsafe_path error of buildWindowsBatCommand, which is thrown as it is.
  * - Else: runProcess(engine.program, [...engine.prefix, ...args],
  *   { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env }).
  * - timeoutMs is timeoutSec * 1000.
@@ -167,7 +196,8 @@ export async function startEngine(engine, args, { timeoutSec, cwd, env, names })
   try {
     if (engine.useBat) {
       result = await runProcess(windowsSystemProgram('cmd.exe', env),
-        buildWindowsBatCommand(engine.program, [...engine.prefix, ...args]),
+        buildWindowsBatCommand(engine.program, [...engine.prefix, ...args],
+          [...engine.prefix.map(() => null), ...engineArgLabels(args)]),
         { timeoutMs, maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES, cwd, env,
           windowsVerbatimArguments: true });
     } else {
