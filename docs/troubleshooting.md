@@ -166,6 +166,9 @@ Find its `error.code` below. `<n>` and `<name>` stand for a number and a name in
   - Fix: wait until the other query ends, then run the query again. A lock of a query that no
     longer runs is removed by the next query. A lock from another sandbox or another system
     stays until its time has passed: `--timeout-sec` plus 60 seconds after its start.
+    Run the queries for one file one at a time. A query that waits for the lock and then runs
+    Ghidra can take about twice `--timeout-sec`, and that can be longer than the time limit of
+    the shell command.
 
 ### `bad_engine_output` (exit code 3)
 
