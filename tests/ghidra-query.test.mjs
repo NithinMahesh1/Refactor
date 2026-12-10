@@ -416,9 +416,25 @@ test('the --help text gives the range and the default of each number option', as
   });
 });
 
-test('troubleshooting.md lists each usage message of parseQueryOptions', () => {
+test('--help and troubleshooting.md say that a waiting query can take twice the time', async () => {
+  const { output } = await ghidraQueryMain(['--help'], {});
+  const help = output.slice(output.indexOf('--timeout-sec <n>'), output.indexOf('--no-cache'))
+    .replace(/\s+/g, ' ');
+  assert.match(help, /\(a query that waits .* can take about twice as long\)/);
   const doc = fs.readFileSync(new URL('../docs/troubleshooting.md', import.meta.url), 'utf8')
     .replace(/\s+/g, ' ');
+  const start = doc.indexOf('`another query for the same file did not end within <n> seconds`');
+  assert.ok(start >= 0, 'troubleshooting.md does not list the message of the lock wait');
+  const part = doc.slice(start, doc.indexOf('### ', start));
+  assert.ok(part.includes('can take about twice `--timeout-sec`'),
+    'troubleshooting.md does not give the time of a waiting query');
+});
+
+test('troubleshooting.md lists each usage message of parseQueryOptions', () => {
+  const text = fs.readFileSync(new URL('../docs/troubleshooting.md', import.meta.url), 'utf8');
+  const start = text.indexOf('### `usage`');
+  assert.ok(start !== -1, 'troubleshooting.md has no usage section');
+  const doc = text.slice(start, text.indexOf('\n### ', start + 1)).replace(/\s+/g, ' ');
   const usageMessage = (command, options) => {
     try {
       parseQueryOptions(command, options);
@@ -440,8 +456,24 @@ test('troubleshooting.md lists each usage message of parseQueryOptions', () => {
   ];
   const messages = cases.map(([command, options]) => usageMessage(command, options));
   assert.equal(new Set(messages).size, cases.length, 'two cases give the same message');
+  // Each usage message in the source of parseQueryOptions needs a case above. A message in a
+  // form that this test cannot read (not one quoted text) makes the test fail.
+  const source = fs.readFileSync(
+    new URL('../skills/rea/scripts/ghidra-query.mjs', import.meta.url), 'utf8');
+  const from = source.indexOf('export function parseQueryOptions');
+  const body = source.slice(from, source.indexOf('\n}', from));
+  const quoted = /codedError\('usage',\s+'([^']+)'\)/g;
+  const inSource = [...body.matchAll(quoted)].map((match) => match[1]);
+  assert.ok(inSource.length > 0, 'no usage message was read from the source of parseQueryOptions');
+  const rest = body.replace(quoted, '').replace(/codedError\('usage', err\.message\)/g, '');
+  assert.ok(!rest.includes('codedError('),
+    'a message of parseQueryOptions is in a form that this test cannot read');
+  for (const literal of inSource) {
+    assert.ok(messages.includes(literal), 'no case for the usage message: ' + literal);
+  }
   for (const message of messages) {
-    assert.ok(doc.includes('`' + message + '`'), 'troubleshooting.md does not list: ' + message);
+    assert.ok(doc.includes('`' + message + '`'),
+      'the usage section of troubleshooting.md does not list: ' + message);
   }
 });
 

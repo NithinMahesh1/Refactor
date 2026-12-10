@@ -21,7 +21,11 @@ This file lists the changes that a user sees, for each version. A change note in
 - `ghidra-query.mjs` asks Ghidra, without a window, for the functions, the strings or the
   decompiled code of one function. It gives small pages, filters and a time limit, and it
   keeps a Ghidra project for each file in a cache folder. It refuses a wrong option value,
-  such as a `--cursor` over 1000000000, before Ghidra starts. It has not yet run on a real Ghidra.
+  such as a `--cursor` over 1000000000, before Ghidra starts. On Windows, when a path cannot be
+  passed to the Ghidra launcher, the message says which path it is, for example
+  `the skill folder`, and never shows the path itself. The `--help` text says that a query that
+  waits for another query for the same file can take about twice `--timeout-sec`. It has not
+  yet run on a real Ghidra.
 - Each run of a script prints one JSON document. An Evidence record has an `id` that is
   computed from its content.
 - Privacy and safety: no script opens a network connection, runs the file or changes it.

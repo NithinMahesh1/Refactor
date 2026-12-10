@@ -62,6 +62,19 @@ test('the Windows launcher message names the refused path and never shows it', a
   }
 });
 
+test('the documents name each label of the Windows launcher message', () => {
+  const labels = new Set(['the batch file path', ...['import', 'process']
+    .flatMap((mode) => engineArgLabels(buildEngineArgs({ ...ENGINE_INPUT, mode })))
+    .filter((label) => label !== null)]);
+  assert.equal(labels.size, 6);
+  for (const file of ['../docs/troubleshooting.md', '../skills/rea/references/ghidra.md']) {
+    const doc = fs.readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\s+/g, ' ');
+    for (const label of labels) {
+      assert.ok(doc.includes('`' + label + '`'), file + ' does not name: ' + label);
+    }
+  }
+});
+
 test('a launcher file on Linux and macOS is started as a program', {
   skip: process.platform === 'win32',
 }, async () => {
