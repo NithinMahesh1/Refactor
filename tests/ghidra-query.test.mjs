@@ -3,13 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { MAX_CURSOR, parseQueryOptions } from '../skills/rea/scripts/ghidra-query.mjs';
+import {
+  DEFAULT_MAX_CHARS, DEFAULT_TIMEOUT_SEC, main as ghidraQueryMain, MAX_CURSOR, MAX_MAX_CHARS,
+  MAX_TIMEOUT_SEC, parseQueryOptions,
+} from '../skills/rea/scripts/ghidra-query.mjs';
 import {
   analysisTimeoutSec, buildEngineArgs, chooseMode,
 } from '../skills/rea/scripts/lib/ghidra-engine.mjs';
 import {
   cacheRoot, findJava, isFile, launcherName, readGhidraVersion,
 } from '../skills/rea/scripts/lib/ghidra-setup.mjs';
+import { DEFAULT_LIMIT, MAX_LIMIT, MIN_LIMIT } from '../skills/rea/scripts/lib/limits.mjs';
 import { scrubTail, shortHome } from '../skills/rea/scripts/lib/scrub.mjs';
 
 const input = {
@@ -362,6 +366,8 @@ test('parseQueryOptions refuses bad values', () => {
       'cursor must be a whole number from 0 to 1000000000'],
     ['functions', { cursor: '99999999999999999999' },
       'cursor must be a whole number from 0 to 1000000000'],
+    ['functions', { cursor: '1e10' }, 'cursor must be a text of digits'],
+    ['strings', { cursor: '0x77359401' }, 'cursor must be a text of digits'],
     ['functions', { 'max-chars': '0' }, 'max-chars must be a whole number from 1 to 200000'],
     ['functions', { 'max-chars': '200001' }, 'max-chars must be a whole number from 1 to 200000'],
     ['functions', { 'max-chars': 'abc' }, 'max-chars must be a whole number from 1 to 200000'],
@@ -393,6 +399,50 @@ test('parseQueryOptions accepts a cursor up to MAX_CURSOR of the Ghidra script',
   assert.equal(parseQueryOptions('functions', { cursor: '1000000000' }).cursor, '1000000000');
   assert.equal(parseQueryOptions('strings', { cursor: '0001000000000' }).cursor, '1000000000');
   assert.equal(parseQueryOptions('functions', { cursor: '999999999' }).cursor, '999999999');
+});
+
+test('the --help text gives the range and the default of each number option', async () => {
+  const { exitCode, output } = await ghidraQueryMain(['--help'], {});
+  assert.equal(exitCode, 0);
+  const ranges = Object.fromEntries(output.split('\n')
+    .map((line) => line.match(/^\s*(--[a-z-]+) <\w+>.*?\b(\d+) to (\d+)\b.*\(default (\d+)\)/))
+    .filter((match) => match !== null)
+    .map(([, option, from, to, value]) => [option, [Number(from), Number(to), Number(value)]]));
+  assert.deepEqual(ranges, {
+    '--limit': [MIN_LIMIT, MAX_LIMIT, DEFAULT_LIMIT],
+    '--cursor': [0, MAX_CURSOR, 0],
+    '--max-chars': [1, MAX_MAX_CHARS, DEFAULT_MAX_CHARS],
+    '--timeout-sec': [1, MAX_TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC],
+  });
+});
+
+test('troubleshooting.md lists each usage message of parseQueryOptions', () => {
+  const doc = fs.readFileSync(new URL('../docs/troubleshooting.md', import.meta.url), 'utf8')
+    .replace(/\s+/g, ' ');
+  const usageMessage = (command, options) => {
+    try {
+      parseQueryOptions(command, options);
+    } catch (err) {
+      assert.equal(err.code, 'usage');
+      return err.message;
+    }
+    throw new Error('no usage error for ' + command + ' ' + JSON.stringify(options));
+  };
+  const cases = [
+    ['functions', { limit: '0' }],
+    ['functions', { cursor: '-1' }],
+    ['functions', { cursor: '1000000001' }],
+    ['functions', { 'max-chars': '0' }],
+    ['functions', { 'timeout-sec': '0' }],
+    ['decompile', {}],
+    ['decompile', { address: 'xyz' }],
+    ['functions', { name: 'main' }],
+  ];
+  const messages = cases.map(([command, options]) => usageMessage(command, options));
+  assert.equal(new Set(messages).size, cases.length, 'two cases give the same message');
+  for (const message of messages) {
+    assert.ok(doc.includes('`' + message + '`'), 'troubleshooting.md does not list: ' + message);
+  }
 });
 
 test('chooseMode', () => {

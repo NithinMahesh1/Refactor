@@ -119,16 +119,6 @@ const failResult = (code, message) => ({
 
 const mode = process.env.FAKE_GHIDRA_MODE ?? 'ok';
 
-// The Ghidra script refuses a cursor that is not a text of at most 10 digits or that is
-// above 1000000000, with this fixed message. ghidra-query.mjs refuses such a cursor before
-// the engine starts, so only a query file written by hand reaches this branch.
-if (typeof query.cursor === 'string' &&
-    (!/^[0-9]{1,10}$/.test(query.cursor) || Number(query.cursor) > 1000000000)) {
-  fs.writeFileSync(query.out, JSON.stringify(failResult('bad_query',
-    'cursor must be text of digits for a number from 0 to 1000000000')));
-  process.exit(0);
-}
-
 if (mode === 'ok') {
   fs.writeFileSync(query.out, JSON.stringify(okResult));
   process.exit(0);
