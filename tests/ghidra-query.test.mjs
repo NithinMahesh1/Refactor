@@ -423,7 +423,12 @@ test('--help and troubleshooting.md say that a waiting query can take twice the 
   assert.match(help, /\(a query that waits .* can take about twice as long\)/);
   const doc = fs.readFileSync(new URL('../docs/troubleshooting.md', import.meta.url), 'utf8')
     .replace(/\s+/g, ' ');
-  const start = doc.indexOf('`another query for the same file did not end within <n> seconds`');
+  // The message of the lock wait comes from the source, with <n> for the number of seconds.
+  const source = fs.readFileSync(
+    new URL('../skills/rea/scripts/ghidra-query.mjs', import.meta.url), 'utf8');
+  const lock = source.match(/message: `([^`$]*)[$]\{query\.timeoutSec\}([^`]*)`/);
+  assert.ok(lock, 'the lock message was not read from the source of ghidra-query.mjs');
+  const start = doc.indexOf('`' + lock[1] + '<n>' + lock[2] + '`');
   assert.ok(start >= 0, 'troubleshooting.md does not list the message of the lock wait');
   const part = doc.slice(start, doc.indexOf('### ', start));
   assert.ok(part.includes('can take about twice `--timeout-sec`'),
@@ -456,8 +461,9 @@ test('troubleshooting.md lists each usage message of parseQueryOptions', () => {
   ];
   const messages = cases.map(([command, options]) => usageMessage(command, options));
   assert.equal(new Set(messages).size, cases.length, 'two cases give the same message');
-  // Each usage message in the source of parseQueryOptions needs a case above. A message in a
-  // form that this test cannot read (not one quoted text) makes the test fail.
+  // Each usage message in the source of parseQueryOptions, parseLimit and parseCursor needs a
+  // case above. A message in a form that this test cannot read (not one quoted text) makes the
+  // test fail. Limit: a message of another function that parseQueryOptions calls is not read.
   const source = fs.readFileSync(
     new URL('../skills/rea/scripts/ghidra-query.mjs', import.meta.url), 'utf8');
   const from = source.indexOf('export function parseQueryOptions');
@@ -470,6 +476,23 @@ test('troubleshooting.md lists each usage message of parseQueryOptions', () => {
     'a message of parseQueryOptions is in a form that this test cannot read');
   for (const literal of inSource) {
     assert.ok(messages.includes(literal), 'no case for the usage message: ' + literal);
+  }
+  // parseQueryOptions passes the messages of parseLimit and parseCursor on as usage messages.
+  const limits = fs.readFileSync(
+    new URL('../skills/rea/scripts/lib/limits.mjs', import.meta.url), 'utf8');
+  for (const name of ['parseLimit', 'parseCursor']) {
+    const at = limits.indexOf('export function ' + name + '(');
+    assert.ok(at !== -1, 'lib/limits.mjs has no function ' + name);
+    const part = limits.slice(at, limits.indexOf('\n}', at));
+    const coded = /codedError\('\w+',\s+'([^']+)'\)/g;
+    const found = [...part.matchAll(coded)].map((match) => match[1]);
+    assert.ok(found.length > 0, 'no message was read from the source of ' + name);
+    assert.ok(!part.replace(coded, '').includes('codedError('),
+      'a message of ' + name + ' is in a form that this test cannot read');
+    for (const literal of found) {
+      assert.ok(messages.includes(literal),
+        'no case for the message of ' + name + ': ' + literal);
+    }
   }
   for (const message of messages) {
     assert.ok(doc.includes('`' + message + '`'),

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   argAfter, FAKE, holdsPath, makeGhidraFolder, readLog, run, setup,
 } from './support/ghidra-harness.mjs';
+import { buildWindowsBatCommand } from '../skills/rea/scripts/lib/args.mjs';
 import {
   buildEngineArgs, engineArgLabels, QUERY_SCRIPT, startEngine,
 } from '../skills/rea/scripts/lib/ghidra-engine.mjs';
@@ -63,14 +64,35 @@ test('the Windows launcher message names the refused path and never shows it', a
 });
 
 test('the documents name each label of the Windows launcher message', () => {
-  const labels = new Set(['the batch file path', ...['import', 'process']
+  // The label of the batch file path comes from the message for a relative batch file path.
+  let refused = '';
+  try {
+    buildWindowsBatCommand('launcher.bat', []);
+  } catch (err) {
+    refused = err.message;
+  }
+  const cut = refused.indexOf(' cannot be passed to the Windows launcher');
+  assert.ok(cut > 0, 'a relative batch file path gave no Windows launcher message');
+  const labels = new Set([refused.slice(0, cut), ...['import', 'process']
     .flatMap((mode) => engineArgLabels(buildEngineArgs({ ...ENGINE_INPUT, mode })))
     .filter((label) => label !== null)]);
-  assert.equal(labels.size, 6);
-  for (const file of ['../docs/troubleshooting.md', '../skills/rea/references/ghidra.md']) {
+  assert.equal(labels.size, 6,
+    'the number of launcher labels changed: update this test and the two documents');
+  // Only the item of the launcher message counts: from its first words to the words after it.
+  const items = [
+    ['../docs/troubleshooting.md', 'cannot be passed to the Windows launcher', '- Cause:'],
+    ['../skills/rea/references/ghidra.md', 'The message names the part that it refused',
+      'It never repeats the path'],
+  ];
+  for (const [file, first, after] of items) {
     const doc = fs.readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\s+/g, ' ');
+    const start = doc.indexOf(first);
+    assert.ok(start !== -1, file + ' has no item for the Windows launcher message');
+    const end = doc.indexOf(after, start);
+    assert.ok(end !== -1, file + ' has no end for the item of the Windows launcher message');
+    const item = doc.slice(start, end);
     for (const label of labels) {
-      assert.ok(doc.includes('`' + label + '`'), file + ' does not name: ' + label);
+      assert.ok(item.includes('`' + label + '`'), file + ' does not name: ' + label);
     }
   }
 });
